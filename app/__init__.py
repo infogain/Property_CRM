@@ -11,7 +11,7 @@ from werkzeug.security import generate_password_hash
 from .models import User, db
 
 csrf = CSRFProtect()
-PUBLIC_ENDPOINTS = {"main.login", "main.healthz", "static", "raise_charges_task"}
+PUBLIC_ENDPOINTS = {"main.login", "main.healthz", "static", "raise_charges_task", "backup_task"}
 
 
 def _database_url():
@@ -40,7 +40,7 @@ def create_app(test_config=None):
     db.init_app(app)
     csrf.init_app(app)
 
-    from . import services
+    from . import backup, services
     from .views import bp, register_filters
     app.register_blueprint(bp)
     register_filters(app)
@@ -59,6 +59,7 @@ def create_app(test_config=None):
         if app.config["AUTO_CHARGE"] and services.get_setting("auto_charge", "on") == "on" and services.get_setting("last_charge_run") != services.today().isoformat():
             services.raise_due_charges()
             db.session.commit()
+        backup.daily_backup_if_due()
         return None
 
     @app.after_request
@@ -80,6 +81,21 @@ def create_app(test_config=None):
         made = services.raise_due_charges()
         db.session.commit()
         return jsonify(raised=len(made))
+
+    @app.post("/tasks/backup")
+    @csrf.exempt
+    def backup_task():
+        """For a scheduled job: POST with the X-Task-Token header to save a backup to Dropbox."""
+        token = os.environ.get("TASK_TOKEN")
+        if not token or not hmac.compare_digest(request.headers.get("X-Task-Token", ""), token):
+            return jsonify(error="forbidden"), 403
+        try:
+            name, size = backup.run_backup()
+            db.session.commit()
+            return jsonify(saved=name, bytes=size)
+        except Exception as e:  # noqa: BLE001
+            db.session.rollback()
+            return jsonify(error=str(e)), 500
 
     return app
 

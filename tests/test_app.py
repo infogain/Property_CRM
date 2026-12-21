@@ -140,3 +140,50 @@ def test_every_page_renders(app, client):
         r = client.get(path)
         assert r.status_code == 200, path
     assert "default-src 'self'" in client.get("/").headers["Content-Security-Policy"]
+
+
+def test_backup_round_trip_and_dropbox_upload(app, client, monkeypatch, tmp_path):
+    import json
+    from app import backup as bk
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 2, 28))
+        sv.record_payment(Tenancy.query.one(), Decimal("600"), dt.date(2026, 2, 1), "first")
+        db.session.commit()
+        before = sv.positions(dt.date(2026, 3, 1))[Tenancy.query.one().id]["out"]
+    data = client.get("/settings/backup.json").data
+    payload = json.loads(data)
+    assert payload["format"] == "gain-backup-1" and "user" not in payload["tables"] and len(payload["tables"]["charge"]) == 2
+    assert b"password" not in data
+    # restoring into a system that holds data is refused
+    r = client.post("/settings", data={"action": "import", "file": (io.BytesIO(data), "b.json")}, content_type="multipart/form-data", follow_redirects=True)
+    assert b"already holds data" in r.data
+    # restoring into an empty system brings the ledger back exactly
+    app2 = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'restore.db'}", "WTF_CSRF_ENABLED": False, "SESSION_COOKIE_SECURE": False, "AUTO_CHARGE": False})
+    with app2.app_context():
+        bk.restore_backup(payload)
+        db.session.commit()
+        assert sv.positions(dt.date(2026, 3, 1))[Tenancy.query.one().id]["out"] == before and Tenancy.query.one().tenants[0].display_name == "Mr Sam Example"
+    # Dropbox: connect, then upload, with the network replaced
+    calls = []
+    def fake_post(url, data=None, headers=None, body=None):
+        calls.append((url, data, headers, body))
+        return {"refresh_token": "r-token", "access_token": "a-token"}
+    monkeypatch.setenv("DROPBOX_APP_KEY", "key")
+    monkeypatch.setenv("DROPBOX_APP_SECRET", "secret")
+    monkeypatch.setattr(bk, "_post", fake_post)
+    r = client.get("/dropbox/connect")
+    assert r.status_code == 302 and r.headers["Location"].startswith("https://www.dropbox.com/oauth2/authorize?") and "token_access_type=offline" in r.headers["Location"]
+    state = r.headers["Location"].split("state=")[1].split("&")[0]
+    assert b"not completed" in client.get("/dropbox/callback?code=x&state=wrong", follow_redirects=True).data
+    client.get("/dropbox/connect")
+    with client.session_transaction() as s:
+        state = s["dropbox_state"]
+    assert b"Dropbox connected" in client.get(f"/dropbox/callback?code=abc&state={state}", follow_redirects=True).data
+    with app.app_context():
+        stored = sv.get_setting(bk.TOKEN_KEY)
+        assert stored and "r-token" not in stored and bk.dropbox_connected()
+    r = client.post("/settings", data={"action": "backup"}, follow_redirects=True)
+    assert b"Backup saved to Dropbox as GAIN-backup-" in r.data
+    upload = calls[-1]
+    assert upload[0] == "https://content.dropboxapi.com/2/files/upload" and upload[2]["Authorization"] == "Bearer a-token" and json.loads(upload[3])["format"] == "gain-backup-1"
+    assert "secret:" not in upload[3].decode()

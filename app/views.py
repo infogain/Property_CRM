@@ -3,6 +3,7 @@ import csv
 import datetime as dt
 import io
 import json
+import secrets
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 
@@ -11,6 +12,7 @@ from flask_wtf.csrf import generate_csrf
 from markupsafe import Markup
 from werkzeug.security import check_password_hash
 
+from . import backup as bk
 from . import services as sv
 from .models import (Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment, Site, Tenancy, Unit,
                      User, db)
@@ -496,11 +498,16 @@ def settings():
             else:
                 try:
                     payload = json.load(f.stream)
-                    if not isinstance(payload, dict) or payload.get("format") != "property-crm-import-1":
-                        raise ValueError("This is not a GAIN import file. Use the file produced by tools/lv_to_import.py.")
-                    counts = sv.import_payload(payload)
-                    db.session.commit()
-                    flash("Import complete: " + ", ".join(f"{v} {k.lower()} records" for k, v in sorted(counts.items())), "ok")
+                    if isinstance(payload, dict) and payload.get("format") == bk.FORMAT:
+                        counts = bk.restore_backup(payload)
+                        db.session.commit()
+                        flash("Backup restored: " + ", ".join(f"{v} {k} records" for k, v in sorted(counts.items())), "ok")
+                    elif isinstance(payload, dict) and payload.get("format") == "property-crm-import-1":
+                        counts = sv.import_payload(payload)
+                        db.session.commit()
+                        flash("Import complete: " + ", ".join(f"{v} {k.lower()} records" for k, v in sorted(counts.items())), "ok")
+                    else:
+                        raise ValueError("This is neither a GAIN import file nor a GAIN backup file.")
                 except (ValueError, KeyError, TypeError) as e:
                     db.session.rollback()
                     flash(f"Import failed and nothing was changed: {e}", "bad")
@@ -510,6 +517,18 @@ def settings():
             sv.audit("settings changed", f"automatic rent charges {sv.get_setting('auto_charge')}")
             db.session.commit()
             flash("Saved.", "ok")
+        elif action == "backup":
+            try:
+                name, size = bk.run_backup()
+                db.session.commit()
+                flash(f"Backup saved to Dropbox as {name} ({size // 1024} KB).", "ok")
+            except Exception as e:  # noqa: BLE001
+                db.session.rollback()
+                flash(f"Backup failed: {e}", "bad")
+        elif action == "dropbox_disconnect":
+            bk.disconnect()
+            db.session.commit()
+            flash("Dropbox disconnected. Backups will stop until it is connected again.", "ok")
         elif action == "raise":
             made = sv.raise_due_charges()
             db.session.commit()
@@ -518,4 +537,37 @@ def settings():
     counts = {"Units": Unit.query.count(), "Tenancies": Tenancy.query.count(), "Contacts": Contact.query.count(), "Charges": Charge.query.count(), "Payments": Payment.query.count(),
               "Compliance items": ComplianceItem.query.count(), "Documents indexed": Document.query.count()}
     return render_template("settings.html", counts=counts, auto=sv.get_setting("auto_charge", "on") == "on", last_run=sv.get_setting("last_charge_run"), signoff=sv.get_setting("email_signoff", "Lettings team"),
-                           log=Audit.query.order_by(Audit.at.desc()).limit(100).all())
+                           log=Audit.query.order_by(Audit.at.desc()).limit(100).all(), dropbox_ready=bk.dropbox_ready(), dropbox_connected=bk.dropbox_connected(),
+                           last_backup=sv.get_setting("last_backup"), backup_error=sv.get_setting("backup_error"), callback=url_for("main.dropbox_callback", _external=True, _scheme="https"))
+
+
+@bp.get("/settings/backup.json")
+def backup_download():
+    sv.audit("backup downloaded")
+    db.session.commit()
+    return Response(bk.backup_bytes(), mimetype="application/json", headers={"Content-Disposition": f'attachment; filename="GAIN-backup-{sv.today().isoformat()}.json"'})
+
+
+@bp.get("/dropbox/connect")
+def dropbox_connect():
+    if not bk.dropbox_ready():
+        flash("Add DROPBOX_APP_KEY and DROPBOX_APP_SECRET to the service first.", "bad")
+        return redirect(url_for("main.settings"))
+    session["dropbox_state"] = secrets.token_urlsafe(24)
+    return redirect(bk.authorize_url(url_for("main.dropbox_callback", _external=True, _scheme="https"), session["dropbox_state"]))
+
+
+@bp.get("/dropbox/callback")
+def dropbox_callback():
+    state = session.pop("dropbox_state", None)
+    if not state or not secrets.compare_digest(state, request.args.get("state", "")) or not request.args.get("code"):
+        flash("Dropbox connection was not completed.", "bad")
+        return redirect(url_for("main.settings"))
+    try:
+        bk.finish_connect(request.args["code"], url_for("main.dropbox_callback", _external=True, _scheme="https"))
+        db.session.commit()
+        flash("Dropbox connected. A backup will be saved each day the system is used.", "ok")
+    except Exception as e:  # noqa: BLE001
+        db.session.rollback()
+        flash(f"Dropbox connection failed: {e}", "bad")
+    return redirect(url_for("main.settings"))

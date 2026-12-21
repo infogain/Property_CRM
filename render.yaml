@@ -21,6 +21,10 @@ services:
         generateValue: true
       - key: TASK_TOKEN
         generateValue: true
+      - key: DROPBOX_APP_KEY
+        sync: false
+      - key: DROPBOX_APP_SECRET
+        sync: false
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD

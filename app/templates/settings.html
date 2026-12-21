@@ -1,9 +1,18 @@
 {% extends "base.html" %}{% block body %}
 <h1>Settings</h1>
 <div class="grid2"><div>
-<div class="card"><h2>Import data</h2><p class="sub">Load the import file produced from your Landlord Vision export. Importing again updates existing records and does not duplicate them.</p>
-<form method="post" enctype="multipart/form-data" class="form">{{ csrf() }}<input type="hidden" name="action" value="import"><div><label for="f">Import file (.json)</label><input id="f" type="file" name="file" accept=".json,application/json" required></div><button>Import</button></form>
+<div class="card"><h2>Import data</h2><p class="sub">Load the import file produced from your Landlord Vision export, or a GAIN backup file. Importing again updates existing records and does not duplicate them.</p>
+<form method="post" enctype="multipart/form-data" class="form">{{ csrf() }}<input type="hidden" name="action" value="import"><div><label for="f">Import or backup file (.json)</label><input id="f" type="file" name="file" accept=".json,application/json" required></div><button>Import</button></form>
 <table class="gap"><tbody>{% for k, v in counts.items() %}<tr><td>{{ k }}</td><td class="n">{{ v }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="card"><h2>Backups</h2>
+{% if dropbox_connected %}<p class="sub"><span class="chip ok">Dropbox connected</span> A full backup is saved to GAIN's Dropbox folder on each day the system is used. Last backup: {{ last_backup.replace('T', ' ') ~ ' UTC' if last_backup else 'none yet' }}.</p>
+{% if backup_error %}<div class="flash bad">The last automatic backup failed. {{ backup_error }}</div>{% endif %}
+<form method="post" class="row">{{ csrf() }}<button name="action" value="backup">Back up to Dropbox now</button><button name="action" value="dropbox_disconnect" class="sec">Disconnect Dropbox</button></form>
+{% elif dropbox_ready %}<p class="sub"><span class="chip warn">Not connected</span> The Dropbox app details are in place. Connect to start daily backups.</p><a class="btn" href="{{ url_for('main.dropbox_connect') }}">Connect Dropbox</a>
+{% else %}<p class="sub"><span class="chip warn">Not set up</span> Automatic backups need a Dropbox app. Create one in the Dropbox App Console with App folder access and the files.content.write permission, add this redirect address to it, then add its key and secret to the service as DROPBOX_APP_KEY and DROPBOX_APP_SECRET.</p>
+<p class="small"><code id="cb">{{ callback }}</code> <button class="sec" data-copy="cb">Copy address</button></p>{% endif %}
+<p class="gap"><a class="btn sec" href="{{ url_for('main.backup_download') }}">Download a backup file</a></p>
+<p class="small mut">A backup holds everything except sign-in details. To restore one, upload it in the Import box on a system with no data.</p></div>
 <div class="card"><h2>Rent charges</h2><p class="sub">When on, each tenancy's rent is charged automatically on its due date. Last run: {{ last_run or 'never' }}.</p>
 <form method="post">{{ csrf() }}<input type="hidden" name="action" value="auto"><p><label class="inline"><input type="checkbox" name="auto_charge" {{ 'checked' if auto }}> Raise rent charges automatically</label></p>
 <label for="so">Sign-off used on drafted arrears emails</label><textarea id="so" name="email_signoff" class="short">{{ signoff }}</textarea><p><button class="sec">Save</button></p></form>
