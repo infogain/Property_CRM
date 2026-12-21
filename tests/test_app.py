@@ -187,3 +187,49 @@ def test_backup_round_trip_and_dropbox_upload(app, client, monkeypatch, tmp_path
     upload = calls[-1]
     assert upload[0] == "https://content.dropboxapi.com/2/files/upload" and upload[2]["Authorization"] == "Bearer a-token" and json.loads(upload[3])["format"] == "gain-backup-1"
     assert "secret:" not in upload[3].decode()
+
+
+def test_short_lets_sit_outside_the_let_count_and_take_pooled_income(app, client):
+    with app.app_context():
+        site = Site.query.one()
+        air = Unit(site_id=site.id, name="Flat 2, Test House", category="short_let")
+        home = Unit(site_id=site.id, name="Owner's flat", category="not_let")
+        db.session.add_all([air, home])
+        db.session.commit()
+        sid, aid, air_id = site.id, BankAccount.query.one().id, air.id
+    page = client.get("/").data.decode()
+    assert "1 of 1" in page and "1 short let" in page
+    client.post("/short-lets", data={"site_id": sid, "amount": "1,250.50", "date": "2026-12-01", "source": "Airbnb"})
+    csv_text = "Date,Description,Amount\n05/12/2026,AIRBNB PAYMENTS UK,840.00\n"
+    client.post(f"/bank/{aid}", data={"statement": (io.BytesIO(csv_text.encode()), "s.csv")}, content_type="multipart/form-data")
+    assert b"mentions Airbnb" in client.get(f"/bank/{aid}").data
+    with app.app_context():
+        lid = BankLine.query.one().id
+    client.post(f"/bank/line/{lid}", data={"action": "match", "tenancy_id": f"s{sid}"})
+    with app.app_context():
+        g = sv.short_let_groups(dt.date(2026, 12, 21))[0]
+        assert g["all"] == Decimal("2090.50") and len(g["units"]) == 1 and BankLine.query.one().status == "matched" and Payment.query.count() == 0
+    assert client.get("/short-lets").status_code == 200
+    client.post(f"/units/{air_id}", data={"name": "Flat 2, Test House", "site": "Test House", "category": "long_let"})
+    assert "1 of 2" in client.get("/").data.decode()
+
+
+def test_an_older_database_gains_the_new_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}", "SESSION_COOKIE_SECURE": False})
+    with app.app_context():
+        site = Site(name="S")
+        db.session.add(site)
+        db.session.flush()
+        db.session.add_all([Unit(site_id=site.id, name="A", lettable=True), Unit(site_id=site.id, name="Block", lettable=False)])
+        db.session.commit()
+        db.engine.dispose()
+    con = sqlite3.connect(path)
+    con.execute("ALTER TABLE unit DROP COLUMN category")
+    con.commit()
+    con.close()
+    app2 = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}", "SESSION_COOKIE_SECURE": False})
+    with app2.app_context():
+        assert {u.name: u.category for u in Unit.query} == {"A": "long_let", "Block": "not_let"}
+        assert BankLine.query.count() == 0 and sv.short_let_groups() == []

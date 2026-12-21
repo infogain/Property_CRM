@@ -34,7 +34,8 @@ class Unit(db.Model):
     name = db.Column(db.String(200), nullable=False)
     address = db.Column(db.String(400))
     postcode = db.Column(db.String(20))
-    lettable = db.Column(db.Boolean, default=True, nullable=False)
+    lettable = db.Column(db.Boolean, default=True, nullable=False)  # superseded by category; kept for old databases
+    category = db.Column(db.String(20), default="long_let")  # long_let | short_let | commercial | not_let
     archived = db.Column(db.Boolean, default=False, nullable=False)
     site = db.relationship("Site", back_populates="units")
     tenancies = db.relationship("Tenancy", back_populates="unit", order_by="Tenancy.start_date.desc()")
@@ -155,8 +156,23 @@ class BankLine(db.Model):
     status = db.Column(db.String(20), default="unmatched", nullable=False)  # unmatched | matched | ignored
     payment_id = db.Column(db.Integer, db.ForeignKey("payment.id"))
     fingerprint = db.Column(db.String(64), unique=True, nullable=False)
+    short_let_income_id = db.Column(db.Integer, db.ForeignKey("short_let_income.id"))
     account = db.relationship("BankAccount")
     payment = db.relationship("Payment")
+    short_let_income = db.relationship("ShortLetIncome")
+
+
+class ShortLetIncome(db.Model):
+    """Income from a site's short-let units (for example Airbnb), held against the group as a whole rather than a tenancy."""
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("site.id"), nullable=False, index=True)
+    date = db.Column(db.Date, nullable=False)
+    amount = db.Column(Money, nullable=False)
+    source = db.Column(db.String(100))
+    reference = db.Column(db.String(300))
+    bank_account_id = db.Column(db.Integer, db.ForeignKey("bank_account.id"))
+    site = db.relationship("Site")
+    bank_account = db.relationship("BankAccount")
 
 
 class ComplianceItem(db.Model):

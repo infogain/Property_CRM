@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block body %}
+<h1>Short lets</h1><p class="sub">Units let by the night, for example through Airbnb. They are left out of the long-let count, and income is recorded against the group as a whole, not against a tenancy.</p>
+{% for g in groups %}<div class="card"><div class="row"><h2>{{ g.site.name }}</h2><span class="chip info">{{ g.units|length }} unit{{ 's' if g.units|length != 1 }}</span></div>
+<p class="sub">{% for u in g.units %}<a href="{{ url_for('main.unit', uid=u.id) }}">{{ u.name }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>
+<div class="kpis"><div class="kpi"><div class="l">Income, last 30 days</div><div class="v">{{ g.last30|gbp }}</div></div><div class="kpi"><div class="l">Income this year</div><div class="v">{{ g.year|gbp }}</div></div>
+<div class="kpi"><div class="l">All income recorded</div><div class="v">{{ g.all|gbp }}</div><div class="s">{{ g.income|length }} receipt(s)</div></div></div>
+<form method="post" class="form noprint">{{ csrf() }}<input type="hidden" name="site_id" value="{{ g.site.id }}">
+  <div><label for="a{{ g.site.id }}">Amount (£)</label><input id="a{{ g.site.id }}" name="amount" inputmode="decimal" required></div>
+  <div><label for="d{{ g.site.id }}">Date received</label><input id="d{{ g.site.id }}" name="date" type="date" value="{{ on.isoformat() }}" required></div>
+  <div><label for="s{{ g.site.id }}">Source</label><input id="s{{ g.site.id }}" name="source" value="Airbnb"></div>
+  <div><label for="r{{ g.site.id }}">Reference</label><input id="r{{ g.site.id }}" name="reference"></div>
+  <div><label for="c{{ g.site.id }}">Paid into</label><select id="c{{ g.site.id }}" name="account_id"><option value="">Not stated</option>{% for a in accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select></div><button>Record income</button></form>
+<div class="grid2 gap"><div><h3>Receipts</h3><table><thead><tr><th>Date</th><th>Source</th><th>Reference</th><th>Paid into</th><th class="n">Amount</th></tr></thead><tbody>
+{% for i in g.income %}<tr><td>{{ i.date|d }}</td><td>{{ i.source or '' }}</td><td>{{ i.reference or '' }}</td><td>{{ i.bank_account.name if i.bank_account else '' }}</td><td class="n">{{ i.amount|gbp }}</td></tr>{% else %}<tr><td colspan="5" class="mut">No income recorded yet.</td></tr>{% endfor %}</tbody></table></div>
+<div><h3>By month</h3><table><thead><tr><th>Month</th><th class="n">Income</th><th class="n">Per unit</th></tr></thead><tbody>
+{% for m, v in g.months %}<tr><td>{{ m }}</td><td class="n">{{ v|gbp }}</td><td class="n">{{ (v / g.units|length)|gbp if g.units else '' }}</td></tr>{% else %}<tr><td colspan="3" class="mut">Nothing yet.</td></tr>{% endfor %}</tbody></table></div></div></div>
+{% else %}<div class="card">No units are marked as short lets. Open a unit and set its use to Short let.</div>{% endfor %}
+{% endblock %}

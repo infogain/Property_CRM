@@ -1,5 +1,10 @@
 {% extends "base.html" %}{% block body %}
-<h1>{{ u.name }}</h1><p class="sub">{{ u.site.name }}{% if u.address %} · {{ u.address }}{% endif %}{% if u.postcode %} · {{ u.postcode }}{% endif %}</p>
+<div class="row"><h1>{{ u.name }}</h1><span class="chip {{ 'info' if u.category == 'short_let' else 'none' }}">{{ u.category|ucat }}</span></div><p class="sub">{{ u.site.name }}{% if u.address %} · {{ u.address }}{% endif %}{% if u.postcode %} · {{ u.postcode }}{% endif %}</p>
+<div class="card noprint"><details><summary>Edit this unit</summary><form method="post" class="form">{{ csrf() }}
+  <div><label for="un">Name</label><input id="un" name="name" value="{{ u.name }}" required></div>
+  <div><label for="us">Site</label><input id="us" name="site" list="sites" value="{{ u.site.name }}" required><datalist id="sites">{% for s in sites %}<option value="{{ s.name }}">{% endfor %}</datalist></div>
+  <div><label for="uc">Use</label><select id="uc" name="category">{% for k, l in unit_categories.items() %}<option value="{{ k }}" {{ 'selected' if (u.category or 'long_let') == k }}>{{ l }}</option>{% endfor %}</select></div><button>Save</button></form>
+  <p class="small mut gap">Short-let units are left out of the let count and their income is recorded against the group on the Short lets page.</p></details></div>
 <div class="card"><h2>Tenancies</h2><table><thead><tr><th>Tenant</th><th>Type</th><th>Started</th><th>Ended</th><th class="n">Rent</th><th class="n">Balance due</th><th>Status</th></tr></thead><tbody>
 {% for t in u.tenancies %}{% set p = pos.get(t.id) %}<tr><td><a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.tenant_names }}</a></td><td>{{ t.tenancy_type|ttype }}</td><td>{{ t.start_date|d }}</td><td>{{ t.end_date|d }}</td><td class="n">{{ t.rent_amount|gbp }}</td><td class="n">{{ p.out|gbp if p else '£0.00' }}</td><td><span class="chip {{ 'ok' if t.status == 'current' else 'none' }}">{{ t.status|capitalize }}</span></td></tr>
 {% else %}<tr><td colspan="7" class="mut">No tenancies recorded.</td></tr>{% endfor %}</tbody></table></div>

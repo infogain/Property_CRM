@@ -7,5 +7,5 @@
 {% for s in sites %}{% if s.units %}<div class="card"><h2>{{ s.name }}</h2><div class="scroll"><table><thead><tr><th>Unit</th><th>Current tenant</th><th class="n">Rent</th><th class="n">Balance due</th><th>Status</th></tr></thead><tbody>
 {% for u in s.units if not u.archived %}{% set t = u.current_tenancy %}{% set p = pos.get(t.id) if t else none %}
 <tr><td><a href="{{ url_for('main.unit', uid=u.id) }}">{{ u.name }}</a></td><td>{% if t %}<a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.tenant_names }}</a>{% else %}<span class="mut">None</span>{% endif %}</td>
-<td class="n">{{ t.rent_amount|gbp if t else '' }}</td><td class="n">{{ p.out|gbp if p else '' }}</td><td>{% if t %}<span class="chip ok">Let</span>{% else %}<span class="chip none">Vacant</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}{% endfor %}
+<td class="n">{{ t.rent_amount|gbp if t else '' }}</td><td class="n">{{ p.out|gbp if p else '' }}</td><td>{% set c = u.category or 'long_let' %}{% if c == 'short_let' %}<span class="chip info">Short let</span>{% elif c == 'not_let' %}<span class="chip none">Not for letting</span>{% elif t %}<span class="chip ok">{{ 'Commercial let' if c == 'commercial' else 'Let' }}</span>{% else %}<span class="chip warn">Vacant</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div></div>{% endif %}{% endfor %}
 {% endblock %}

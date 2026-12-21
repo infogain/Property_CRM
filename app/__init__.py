@@ -6,6 +6,7 @@ import secrets
 
 from flask import Flask, g, jsonify, redirect, request, session, url_for
 from flask_wtf.csrf import CSRFProtect
+from sqlalchemy import inspect, text
 from werkzeug.security import generate_password_hash
 
 from .models import User, db
@@ -47,6 +48,7 @@ def create_app(test_config=None):
 
     with app.app_context():
         db.create_all()
+        _ensure_columns()
         _bootstrap_admin()
 
     @app.before_request
@@ -98,6 +100,18 @@ def create_app(test_config=None):
             return jsonify(error=str(e)), 500
 
     return app
+
+
+def _ensure_columns():
+    """Add any column the code now expects but an existing database lacks. New tables are made by create_all."""
+    insp = inspect(db.engine)
+    for table in db.metadata.sorted_tables:
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name not in have:
+                db.session.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col.type.compile(db.engine.dialect)}'))
+    db.session.execute(text("UPDATE unit SET category = CASE WHEN lettable THEN 'long_let' ELSE 'not_let' END WHERE category IS NULL"))
+    db.session.commit()
 
 
 def _bootstrap_admin():

@@ -14,8 +14,8 @@ from werkzeug.security import check_password_hash
 
 from . import backup as bk
 from . import services as sv
-from .models import (Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment, Site, Tenancy, Unit,
-                     User, db)
+from .models import (Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment, ShortLetIncome, Site,
+                     Tenancy, Unit, User, db)
 
 bp = Blueprint("main", __name__)
 
@@ -24,6 +24,8 @@ def register_filters(app):
     app.jinja_env.filters["gbp"] = lambda v: "" if v is None else ("-" if Decimal(str(v)) < 0 else "") + f"£{abs(Decimal(str(v))):,.2f}"
     app.jinja_env.filters["d"] = lambda v: v.strftime("%d %b %Y") if v else ""
     app.jinja_env.filters["ttype"] = lambda v: sv.TENANCY_TYPES.get(v, v or "")
+    app.jinja_env.filters["ucat"] = lambda v: sv.UNIT_CATEGORIES.get(v or "long_let", v)
+    app.jinja_env.globals["unit_categories"] = sv.UNIT_CATEGORIES
     app.jinja_env.globals["today"] = sv.today
     app.jinja_env.globals["csrf"] = lambda: Markup('<input type="hidden" name="csrf_token" value="%s">') % generate_csrf()
 
@@ -99,12 +101,20 @@ def dashboard():
     on = sv.today()
     pos = sv.positions(on)
     current = Tenancy.query.filter_by(status="current").all()
-    units = Unit.query.filter_by(archived=False, lettable=True).all()
+    units = Unit.query.filter_by(archived=False).all()
     let_ids = {t.unit_id for t in current}
-    by_site = defaultdict(lambda: {"units": 0, "let": 0, "out": sv.D0, "overdue": sv.D0, "roll": sv.D0})
+    by_site = defaultdict(lambda: {"units": 0, "let": 0, "short": 0, "comm": 0, "comm_let": 0, "out": sv.D0, "overdue": sv.D0, "roll": sv.D0})
     for u in units:
-        by_site[u.site.name]["units"] += 1
-        by_site[u.site.name]["let"] += 1 if u.id in let_ids else 0
+        s = by_site[u.site.name]
+        cat = u.category or "long_let"
+        if cat == "long_let":
+            s["units"] += 1
+            s["let"] += 1 if u.id in let_ids else 0
+        elif cat == "short_let":
+            s["short"] += 1
+        elif cat == "commercial":
+            s["comm"] += 1
+            s["comm_let"] += 1 if u.id in let_ids else 0
     for t in Tenancy.query.all():
         p = pos.get(t.id)
         s = by_site[t.unit.site.name]
@@ -113,13 +123,15 @@ def dashboard():
             s["overdue"] += p["overdue"]
         if t.status == "current" and t.rent_amount:
             s["roll"] += _monthly(t)
+    rows = sorted((n, s) for n, s in by_site.items() if s["units"] or s["short"] or s["comm"] or s["out"] or s["roll"])
     soon = on + dt.timedelta(days=90)
     expiring = ComplianceItem.query.filter(ComplianceItem.archived.is_(False), ComplianceItem.expiry_date.isnot(None), ComplianceItem.expiry_date <= soon).order_by(ComplianceItem.expiry_date).all()
-    totals = {"units": len(units), "let": len([u for u in units if u.id in let_ids]), "out": sum((p["out"] for p in pos.values()), sv.D0),
-              "overdue": sum((p["overdue"] for p in pos.values()), sv.D0), "roll": sum((s["roll"] for s in by_site.values()), sv.D0),
+    tot = lambda k: sum((s[k] for _, s in rows), sv.D0 if k in ("out", "overdue", "roll") else 0)
+    totals = {"units": tot("units"), "let": tot("let"), "short": tot("short"), "comm": tot("comm"), "comm_let": tot("comm_let"), "out": sum((p["out"] for p in pos.values()), sv.D0),
+              "overdue": sum((p["overdue"] for p in pos.values()), sv.D0), "roll": tot("roll"),
               "bank": BankLine.query.filter(BankLine.status == "unmatched", BankLine.amount > 0).count(), "tenancies": len(current)}
     worst = sorted([(t, pos[t.id]) for t in Tenancy.query.all() if pos.get(t.id) and pos[t.id]["overdue"] > 0], key=lambda r: -r[1]["days"])[:8]
-    return render_template("dashboard.html", totals=totals, by_site=sorted(by_site.items()), expiring=expiring, worst=worst, on=on, empty=not units)
+    return render_template("dashboard.html", totals=totals, by_site=rows, expiring=expiring, worst=worst, on=on, empty=not units, short_lets=sv.short_let_groups(on))
 
 
 def _monthly(t):
@@ -150,11 +162,24 @@ def units():
     return render_template("units.html", sites=sites, pos=pos)
 
 
-@bp.get("/units/<int:uid>")
+@bp.route("/units/<int:uid>", methods=["GET", "POST"])
 def unit(uid):
     u = db.get_or_404(Unit, uid)
+    if request.method == "POST":
+        name, site_name, cat = request.form.get("name", "").strip(), request.form.get("site", "").strip(), request.form.get("category")
+        if not name or not site_name or cat not in sv.UNIT_CATEGORIES:
+            flash("A unit needs a name, a site and a use.", "bad")
+        else:
+            site = Site.query.filter_by(name=site_name).first() or Site(name=site_name)
+            db.session.add(site)
+            db.session.flush()
+            sv.audit("unit updated", f"{u.name}: site {u.site.name} to {site.name}, use {u.category} to {cat}")
+            u.name, u.site_id, u.category, u.lettable = name, site.id, cat, cat != "not_let"
+            db.session.commit()
+            flash("Saved.", "ok")
+        return redirect(url_for("main.unit", uid=u.id))
     items = ComplianceItem.query.filter((ComplianceItem.unit_id == u.id) | ((ComplianceItem.site_id == u.site_id) & ComplianceItem.unit_id.is_(None))).order_by(ComplianceItem.expiry_date).all()
-    return render_template("unit.html", u=u, items=items, pos=sv.positions(), on=sv.today())
+    return render_template("unit.html", u=u, items=items, pos=sv.positions(), on=sv.today(), sites=Site.query.order_by(Site.name).all())
 
 
 # ---------------------------------------------------------------- tenancies
@@ -370,7 +395,9 @@ def bank_account(aid):
     money_in = [(ln, sv.suggest_matches(ln, current, pos)) for ln in lines if ln.amount > 0]
     money_out = [ln for ln in lines if ln.amount < 0]
     done = BankLine.query.filter(BankLine.account_id == a.id, BankLine.status != "unmatched").order_by(BankLine.date.desc()).limit(50).all()
-    return render_template("bank_account.html", a=a, money_in=money_in, money_out=money_out, done=done, tenancies=sorted(current, key=lambda t: t.unit.name))
+    groups = [g["site"] for g in sv.short_let_groups() if g["units"]]
+    hint = {ln.id: groups[0].id for ln, _ in money_in if len(groups) == 1 and "AIRBNB" in (ln.description or "").upper()}
+    return render_template("bank_account.html", a=a, money_in=money_in, money_out=money_out, done=done, tenancies=sorted(current, key=lambda t: t.unit.name), groups=groups, hint=hint)
 
 
 @bp.post("/bank/line/<int:lid>")
@@ -382,6 +409,15 @@ def bank_line(lid):
         ln.status = "ignored"
         sv.audit("bank line ignored", f"{ln.date} {ln.amount} {ln.description}")
         flash("Line set aside.", "ok")
+    elif request.form.get("tenancy_id", "").startswith("s"):
+        site = db.session.get(Site, int(request.form["tenancy_id"][1:] or 0)) if request.form["tenancy_id"][1:].isdigit() else None
+        if not site or ln.amount <= 0:
+            flash("Choose where this receipt belongs.", "bad")
+        else:
+            inc = sv.record_short_let_income(site, ln.amount, ln.date, "Bank receipt", ln.description, ln.account)
+            db.session.flush()
+            ln.status, ln.short_let_income_id = "matched", inc.id
+            flash(f"Recorded as short-let income for {site.name}.", "ok")
     else:
         t = db.session.get(Tenancy, request.form.get("tenancy_id", type=int) or 0)
         if not t or ln.amount <= 0:
@@ -393,6 +429,23 @@ def bank_line(lid):
             flash(f"Matched to {t.unit.name}." + (f" £{left:,.2f} is held as credit." if left > 0 else ""), "ok")
     db.session.commit()
     return redirect(url_for("main.bank_account", aid=ln.account_id))
+
+
+# ---------------------------------------------------------------- short lets
+
+@bp.route("/short-lets", methods=["GET", "POST"])
+def short_lets():
+    if request.method == "POST":
+        site = db.session.get(Site, request.form.get("site_id", type=int) or 0)
+        amount, date = _amount("amount"), sv.parse_date(request.form.get("date"))
+        if not site or not amount or amount <= 0 or not date:
+            flash("Enter an amount and a date.", "bad")
+        else:
+            sv.record_short_let_income(site, amount, date, request.form.get("source", ""), request.form.get("reference", ""), db.session.get(BankAccount, request.form.get("account_id", type=int) or 0))
+            db.session.commit()
+            flash(f"Income of £{amount:,.2f} recorded for {site.name}.", "ok")
+        return redirect(url_for("main.short_lets"))
+    return render_template("short_lets.html", groups=sv.short_let_groups(), accounts=BankAccount.query.order_by(BankAccount.name).all(), on=sv.today())
 
 
 # ---------------------------------------------------------------- compliance

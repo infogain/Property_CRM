@@ -10,7 +10,7 @@
 <header>
   <div class="top"><a class="brand" href="{{ url_for('main.dashboard') }}">GAIN</a>
     <form class="who" method="post" action="{{ url_for('main.logout') }}">{{ csrf() }}<span>{{ session.get('email') }}</span><button>Sign out</button></form></div>
-  <nav>{% for ep, label in [('main.dashboard','Dashboard'),('main.units','Units'),('main.tenancies','Tenancies'),('main.contacts','Contacts'),('main.charges','Charges'),('main.payments','Payments'),('main.arrears','Arrears'),('main.bank','Bank'),('main.compliance','Compliance'),('main.reports','Reports'),('main.documents','Documents'),('main.settings','Settings')] %}
+  <nav>{% for ep, label in [('main.dashboard','Dashboard'),('main.units','Units'),('main.tenancies','Tenancies'),('main.contacts','Contacts'),('main.charges','Charges'),('main.payments','Payments'),('main.arrears','Arrears'),('main.short_lets','Short lets'),('main.bank','Bank'),('main.compliance','Compliance'),('main.reports','Reports'),('main.documents','Documents'),('main.settings','Settings')] %}
     <a href="{{ url_for(ep) }}" class="{{ 'on' if request.endpoint == ep or (request.endpoint or '').startswith(ep.rstrip('s')) and ep != 'main.dashboard' else '' }}">{{ label }}</a>{% endfor %}</nav>
 </header>
 {% endif %}

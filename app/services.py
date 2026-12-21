@@ -12,9 +12,10 @@ from flask import g
 from sqlalchemy import func
 
 from .models import (Allocation, Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment,
-                     Setting, Site, Tenancy, Unit, db)
+                     Setting, ShortLetIncome, Site, Tenancy, Unit, db)
 
 D0 = Decimal("0.00")
+UNIT_CATEGORIES = {"long_let": "Long let", "short_let": "Short let", "commercial": "Commercial", "not_let": "Not for letting"}
 TENANCY_TYPES = {"ast": "Assured shorthold", "apt": "Assured periodic", "assured": "Assured", "non_assured": "Non-assured",
                  "licence": "Licence", "commercial_lease": "Commercial lease"}
 
@@ -330,6 +331,35 @@ def suggest_matches(line, tenancies, pos):
     return out[:3]
 
 
+def short_let_groups(on=None):
+    """Each site that has short-let units, with the income recorded against the group."""
+    on = on or today()
+    out = []
+    for s in Site.query.order_by(Site.name):
+        units = [u for u in s.units if u.category == "short_let" and not u.archived]
+        income = ShortLetIncome.query.filter_by(site_id=s.id).order_by(ShortLetIncome.date.desc(), ShortLetIncome.id.desc()).all()
+        if not units and not income:
+            continue
+        total = lambda since: sum((money(i.amount) for i in income if i.date >= since), D0)
+        months = defaultdict(lambda: D0)
+        for i in income:
+            months[i.date.strftime("%Y-%m")] += money(i.amount)
+        out.append({"site": s, "units": units, "income": income, "last30": total(on - dt.timedelta(days=30)), "year": total(dt.date(on.year, 1, 1)),
+                    "all": sum((money(i.amount) for i in income), D0), "months": sorted(months.items(), reverse=True)[:12]})
+    return out
+
+
+def record_short_let_income(site, amount, date, source="", reference="", account=None):
+    amount = money(amount)
+    if amount <= 0:
+        raise ValueError("Income amount must be more than zero")
+    inc = ShortLetIncome(site_id=site.id, date=date, amount=amount, source=(source or "")[:100] or None, reference=(reference or "")[:300] or None,
+                         bank_account_id=account.id if account else None)
+    db.session.add(inc)
+    audit("short-let income recorded", f"{amount} on {date} for {site.name}")
+    return inc
+
+
 # ---------------------------------------------------------------- import
 
 def import_payload(p):
@@ -358,7 +388,8 @@ def import_payload(p):
     units, contacts, tenancies, charges, payments, accounts = {}, {}, {}, {}, {}, {}
     for u in p.get("units", []):
         units[u["id"]] = upsert(Unit, "lv_id", u["id"], site_id=site(u.get("site")).id, name=u["name"], address=u.get("address"), postcode=u.get("postcode"),
-                                lettable=u.get("lettable", True), archived=u.get("archived", False))
+                                lettable=u.get("lettable", True), category=u.get("category") or ("long_let" if u.get("lettable", True) else "not_let"),
+                                archived=u.get("archived", False))
     for c in p.get("contacts", []):
         contacts[c["id"]] = upsert(Contact, "lv_id", c["id"], display_name=c["name"] or "(no name)", company=c.get("company"), email=c.get("email"), phone=c.get("phone"),
                                    address=c.get("address"), tags=c.get("tags"), notes=c.get("notes"), archived=c.get("archived", False))
@@ -413,5 +444,9 @@ def import_payload(p):
         set_setting("next_charge_number", max(current, int(s["next_charge_number"])))
     if s.get("charge_prefix"):
         set_setting("charge_prefix", s["charge_prefix"])
+    db.session.flush()
+    for s in Site.query.all():  # a site left with nothing in it after units moved is removed
+        if not s.units and not ComplianceItem.query.filter_by(site_id=s.id).first() and not ShortLetIncome.query.filter_by(site_id=s.id).first():
+            db.session.delete(s)
     audit("data imported", ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
     return dict(counts)
