@@ -266,3 +266,31 @@ def test_compliance_items_can_carry_a_document_link_and_load_from_a_file(app, cl
     with app.app_context():
         assert db.session.get(ComplianceItem, eid).link == "https://www.dropbox.com/home/new"
     assert client.get(f"/compliance?edit={eid}&show=attention").status_code == 200
+
+
+def test_receipts_on_a_charge_part_payment_and_money_on_account(app, client):
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 2, 28))  # two months of rent raised
+        db.session.commit()
+        t = Tenancy.query.one()
+        first, second = sorted(t.charges, key=lambda c: c.date)[:2]
+        tid, c1, c2, rent = t.id, first.id, second.id, sv.money(first.amount)
+    half = rent / 2
+    r = client.post(f"/charges/{c2}/receipt", data={"amount": str(half), "date": "2026-03-01"}, follow_redirects=True)  # part payment on the later charge
+    assert b"Part payment" in r.data and b"Part paid" in r.data
+    with app.app_context():
+        paid = sv.paid_by_charge()
+        assert paid.get(c2) == half and paid.get(c1) is None  # it went to the charge chosen, not the oldest
+    client.post(f"/charges/{c2}/receipt", data={"amount": str(half + rent + 100), "date": "2026-03-02"})  # the rest, the other month, and 100 over
+    with app.app_context():
+        p = sv.positions(dt.date(2026, 3, 3))[tid]
+        assert p["out"] == 0 and p["credit"] == 100
+    assert b"Held on account" in client.get("/charges").data
+    r = client.post("/charges/on-account", data={"tenancy_id": tid, "amount": "50", "date": "2026-03-05"}, follow_redirects=True)
+    assert b"held on account" in r.data
+    with app.app_context():
+        made = sv.raise_due_charges(dt.date(2026, 3, 31))  # next month is raised: the 150 on account is used at once
+        db.session.commit()
+        p = sv.positions(dt.date(2026, 4, 1))[tid]
+        assert len(made) == 1 and p["credit"] == 0 and p["out"] == rent - 150
+    assert client.post("/charges/999999/receipt", data={"amount": "1", "date": "2026-03-05"}).status_code == 404

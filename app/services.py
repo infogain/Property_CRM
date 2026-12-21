@@ -89,6 +89,13 @@ def positions(on=None):
                     p["oldest"] = date
     for p in pos.values():
         p["days"] = (on - p["oldest"]).days if p["oldest"] else 0
+        p["credit"] = D0
+    used = dict(db.session.query(Allocation.payment_id, func.sum(Allocation.amount)).group_by(Allocation.payment_id).all())
+    for pid, tid, amount in db.session.query(Payment.id, Payment.tenancy_id, Payment.amount).filter(Payment.tenancy_id.isnot(None)):
+        spare = money(amount) - money(used.get(pid) or 0)
+        if spare > 0:  # money received that is not yet set against any charge
+            pos[tid].setdefault("credit", D0)
+            pos[tid]["credit"] += spare
     last = (db.session.query(Charge.tenancy_id, Payment.date, Allocation.amount)
             .join(Allocation, Allocation.charge_id == Charge.id).join(Payment, Payment.id == Allocation.payment_id))
     for tid, date, amount in last:
@@ -129,8 +136,31 @@ def statement(tenancy):
     return entries
 
 
-def record_payment(tenancy, amount, date, reference="", account=None, method="bank"):
-    """Record money received and set it against the oldest unpaid charges first."""
+def apply_credit(tenancy):
+    """Set any money held on account against the tenancy's unpaid charges, oldest first. Returns the amount applied."""
+    db.session.flush()
+    paid, applied = paid_by_charge(), D0
+    open_charges = [[c, money(c.amount) - paid.get(c.id, D0)] for c in Charge.query.filter_by(tenancy_id=tenancy.id).order_by(Charge.date, Charge.id)]
+    open_charges = [x for x in open_charges if x[1] > 0]
+    for pay in Payment.query.filter_by(tenancy_id=tenancy.id).order_by(Payment.date, Payment.id):
+        spare = money(pay.amount) - sum((money(a.amount) for a in pay.allocations), D0)
+        for x in open_charges:
+            if spare <= 0:
+                break
+            if x[1] <= 0:
+                continue
+            part = min(x[1], spare)
+            pay.allocations.append(Allocation(charge=x[0], amount=part))
+            x[1] -= part
+            spare -= part
+            applied += part
+    if applied > 0:
+        audit("money on account applied", f"{applied} for tenancy {tenancy.id} ({tenancy.unit.name})")
+    return applied
+
+
+def record_payment(tenancy, amount, date, reference="", account=None, method="bank", first=None):
+    """Record money received and set it against the oldest unpaid charges first, or against the charge named in `first` before any other."""
     amount = money(amount)
     if amount <= 0:
         raise ValueError("Payment amount must be more than zero")
@@ -139,7 +169,7 @@ def record_payment(tenancy, amount, date, reference="", account=None, method="ba
     db.session.add(pay)
     paid = paid_by_charge()
     left = amount
-    for c in sorted(tenancy.charges, key=lambda c: (c.date, c.id)):
+    for c in sorted(tenancy.charges, key=lambda c: (0 if first is not None and c.id == first.id else 1, c.date, c.id)):
         due = money(c.amount) - paid.get(c.id, D0)
         if due <= 0 or left <= 0:
             continue
@@ -174,7 +204,7 @@ def following_date(t, after):
 def raise_due_charges(on=None):
     """Create the rent charge for every current tenancy whose next charge date has arrived. Safe to run repeatedly."""
     on = on or today()
-    made = []
+    made, touched = [], {}
     q = Tenancy.query.filter(Tenancy.status == "current", Tenancy.auto_charge.is_(True), Tenancy.next_charge_date.isnot(None), Tenancy.next_charge_date <= on)
     for t in q:
         guard = 0
@@ -188,9 +218,12 @@ def raise_due_charges(on=None):
                        period_end=nxt - dt.timedelta(days=1), kind="rent", description="Rent", amount=money(t.rent_amount))
             db.session.add(c)
             made.append(c)
+            touched[t.id] = t
             t.next_charge_date = nxt
     if made:
         audit("rent charges raised", f"{len(made)} charge(s) up to {on}")
+        for t in touched.values():  # money received early is used as soon as the charge exists
+            apply_credit(t)
     set_setting("last_charge_run", on.isoformat())
     return made
 

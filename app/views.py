@@ -254,8 +254,9 @@ def tenancy_charge(tid):
         db.session.add(Charge(tenancy_id=t.id, contact_id=t.tenants[0].id if t.tenants else None, number=sv.next_charge_number(), date=date, kind=request.form.get("kind") or "other",
                               description=request.form.get("description", "").strip()[:300] or "Charge", amount=amount))
         sv.audit("charge added", f"{amount} on {date} for tenancy {t.id} ({t.unit.name})")
+        used = sv.apply_credit(t)
         db.session.commit()
-        flash("Charge added.", "ok")
+        flash("Charge added." + (f" £{used:,.2f} held on account was set against it." if used > 0 else ""), "ok")
     return redirect(url_for("main.tenancy", tid=t.id))
 
 
@@ -343,7 +344,50 @@ def charges():
     if request.args.get("format") == "csv":
         return _csv("charges.csv", ["Number", "Date", "Unit", "Tenant", "Description", "Amount", "Balance due", "Status"],
                     [[c.number, c.date, c.tenancy.unit.name if c.tenancy else "", c.tenancy.tenant_names if c.tenancy else (c.contact.display_name if c.contact else ""), c.description, c.amount, due, st] for c, due, st in rows])
-    return render_template("charges.html", rows=rows[:1500], show=show, total=sum((r[1] for r in rows), sv.D0), count=len(rows))
+    pos = sv.positions(on)
+    on_account = sorted([(t, pos[t.id]["credit"]) for t in Tenancy.query.all() if pos.get(t.id) and pos[t.id].get("credit", sv.D0) > 0], key=lambda r: (r[0].unit.site.name, r[0].unit.name))
+    current = sorted(Tenancy.query.filter_by(status="current").all(), key=lambda t: (t.unit.site.name, [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", t.unit.name)]))
+    return render_template("charges.html", rows=rows[:1500], show=show, total=sum((r[1] for r in rows), sv.D0), count=len(rows), on=on, on_account=on_account, tenancies=current,
+                           accounts=BankAccount.query.order_by(BankAccount.name).all())
+
+
+@bp.post("/charges/<int:cid>/receipt")
+def charge_receipt(cid):
+    """Money received for one charge. Less than the balance is a part payment; more is carried to other charges, then held on account."""
+    c = db.get_or_404(Charge, cid)
+    amount, date = _amount("amount"), sv.parse_date(request.form.get("date"))
+    if not c.tenancy:
+        flash("This charge is not attached to a tenancy, so a receipt cannot be recorded against it here.", "bad")
+    elif not amount or amount <= 0 or not date:
+        flash("Enter the amount received and the date.", "bad")
+    else:
+        due = sv.money(c.amount) - sv.paid_by_charge().get(c.id, sv.D0)
+        acc = db.session.get(BankAccount, request.form.get("account_id", type=int) or 0)
+        _, left = sv.record_payment(c.tenancy, amount, date, request.form.get("reference", ""), acc, "manual", first=c)
+        db.session.commit()
+        msg = f"£{amount:,.2f} recorded against {c.number or 'the charge'} for {c.tenancy.unit.name}."
+        if amount < due:
+            msg += f" Part payment: £{due - amount:,.2f} is still due on it."
+        if left > 0:
+            msg += f" £{left:,.2f} is held on account."
+        flash(msg, "ok")
+    return redirect(url_for("main.charges", show=request.form.get("show") or "unpaid"))
+
+
+@bp.post("/charges/on-account")
+def charge_on_account():
+    """Money received with no charge to put it against yet. Any unpaid charge is settled first; the rest waits for the next charge."""
+    t = db.session.get(Tenancy, request.form.get("tenancy_id", type=int) or 0)
+    amount, date = _amount("amount"), sv.parse_date(request.form.get("date"))
+    if not t or not amount or amount <= 0 or not date:
+        flash("Choose the tenancy and enter the amount and the date.", "bad")
+    else:
+        acc = db.session.get(BankAccount, request.form.get("account_id", type=int) or 0)
+        _, left = sv.record_payment(t, amount, date, request.form.get("reference", ""), acc, "manual")
+        db.session.commit()
+        used = amount - left
+        flash(f"£{amount:,.2f} recorded for {t.unit.name}." + (f" £{used:,.2f} went against unpaid charges." if used > 0 else "") + (f" £{left:,.2f} is held on account and will be used when the next charge is raised." if left > 0 else ""), "ok")
+    return redirect(url_for("main.charges", show=request.form.get("show") or "unpaid"))
 
 
 @bp.get("/payments")
