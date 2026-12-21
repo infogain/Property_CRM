@@ -396,15 +396,27 @@ def compliance():
                 return redirect(url_for("main.compliance"))
             unit = db.session.get(Unit, request.form.get("unit_id", type=int) or 0)
             site = db.session.get(Site, request.form.get("site_id", type=int) or 0)
-            item.kind, item.category, item.unit_id, item.site_id = request.form.get("kind") or "certificate", category, unit.id if unit else None, (unit.site_id if unit else (site.id if site else None))
-            item.expiry_date, item.supplier, item.reference = sv.parse_date(request.form.get("expiry")), request.form.get("supplier", "").strip() or None, request.form.get("reference", "").strip() or None
+            if not unit and not site and not item.id:
+                flash("Choose the unit or the site it belongs to.", "bad")
+                return redirect(url_for("main.compliance"))
+            item.kind, item.category = request.form.get("kind") or "certificate", category
+            if unit or site:  # when changing an item, leaving both blank keeps where it already belongs
+                item.unit_id, item.site_id = unit.id if unit else None, (unit.site_id if unit else site.id)
+            item.expiry_date, item.supplier, item.reference = sv.parse_date(request.form.get("expiry")), request.form.get("supplier", "").strip() or None, request.form.get("reference", "").strip()[:200] or None
+            typed = request.form.get("link", "").strip()
+            item.link = sv.clean_link(typed)
+            if typed and not item.link:
+                flash("The document link was left out: it must start with https://", "bad")
             db.session.add(item)
             sv.audit("compliance item saved", f"{category} expiring {item.expiry_date}")
         db.session.commit()
         flash("Saved.", "ok")
         return redirect(url_for("main.compliance"))
     on = sv.today()
-    items = ComplianceItem.query.filter_by(archived=False).order_by(ComplianceItem.expiry_date).all()
+    every = ComplianceItem.query.filter_by(archived=False).order_by(ComplianceItem.expiry_date).all()
+    site_id, show = request.args.get("site", type=int), request.args.get("show", "")
+    items = [i for i in every if not site_id or i.site_id == site_id]
+    editing = db.session.get(ComplianceItem, request.args.get("edit", type=int) or 0)
 
     def rag(i):
         if not i.expiry_date:
@@ -413,11 +425,20 @@ def compliance():
         return ("bad", "Expired") if n < 0 else (("warn", f"{n} days left") if n <= 90 else ("ok", "In date"))
     cats = ["Electrical", "EPC", "Gas"]
     held = defaultdict(dict)
-    for i in items:
+    for i in every:  # where a unit holds two of a kind, the later expiry is the one shown
         if i.unit_id and i.category in cats:
-            held[i.unit_id][i.category] = i
-    let_units = sorted([t.unit for t in Tenancy.query.filter_by(status="current")], key=lambda u: (u.site.name, u.name))
-    return render_template("compliance.html", items=items, rag=rag, cats=cats, held=held, let_units=let_units, units=Unit.query.order_by(Unit.name).all(), sites=Site.query.order_by(Site.name).all())
+            old = held[i.unit_id].get(i.category)
+            if not old or (i.expiry_date and (not old.expiry_date or i.expiry_date > old.expiry_date)):
+                held[i.unit_id][i.category] = i
+    nat = lambda u: (u.site.name, [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", u.name)])
+    let_units = sorted({t.unit for t in Tenancy.query.filter_by(status="current") if not site_id or t.unit.site_id == site_id}, key=nat)
+    counts = {"all": len(items), "attention": sum(1 for i in items if rag(i)[0] in ("bad", "warn")), "nolink": sum(1 for i in items if not i.link)}
+    if show == "attention":
+        items = [i for i in items if rag(i)[0] in ("bad", "warn")]
+    elif show == "nolink":
+        items = [i for i in items if not i.link]
+    return render_template("compliance.html", items=items, rag=rag, cats=cats, held=held, let_units=let_units, units=sorted(Unit.query.all(), key=nat), sites=Site.query.order_by(Site.name).all(),
+                           site_id=site_id, show=show, counts=counts, editing=editing)
 
 
 # ---------------------------------------------------------------- reports
@@ -487,6 +508,10 @@ def settings():
                         counts = bk.restore_backup(payload)
                         db.session.commit()
                         flash("Backup restored: " + ", ".join(f"{v} {k} records" for k, v in sorted(counts.items())), "ok")
+                    elif isinstance(payload, dict) and payload.get("format") == "gain-compliance-1":
+                        r = sv.import_compliance(payload)
+                        db.session.commit()
+                        flash(f"Compliance updated: {r['added']} added, {r['updated']} updated, {r['skipped']} skipped.", "ok")
                     elif isinstance(payload, dict) and payload.get("format") == "property-crm-import-1":
                         counts = sv.import_payload(payload)
                         db.session.commit()

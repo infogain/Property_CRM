@@ -186,6 +186,7 @@ class ComplianceItem(db.Model):
     supplier = db.Column(db.String(200))
     reference = db.Column(db.String(200))
     notes = db.Column(db.Text)
+    link = db.Column(db.String(900))  # where the document itself is kept, for example its Dropbox address; the file is not stored here
     archived = db.Column(db.Boolean, default=False, nullable=False)
     site = db.relationship("Site")
     unit = db.relationship("Unit")

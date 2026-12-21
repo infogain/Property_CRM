@@ -282,6 +282,43 @@ def record_short_let_income(site, amount, date, source="", reference="", account
 
 # ---------------------------------------------------------------- import
 
+def clean_link(v):
+    """A document link is kept only if it is an ordinary https address."""
+    v = (v or "").strip()
+    return v[:900] if v.lower().startswith("https://") else None
+
+
+def import_compliance(p):
+    """Add or update certificates and policies from a 'gain-compliance-1' file. Items are matched on their key, so a file can be loaded again safely."""
+    if p.get("format") != "gain-compliance-1":
+        raise ValueError("This is not a compliance update file.")
+    added = updated = skipped = 0
+    for c in p.get("items", []):
+        item = ComplianceItem.query.filter_by(lv_key=c["key"]).first()
+        unit = Unit.query.filter_by(lv_id=c["unit"]).first() if c.get("unit") else None
+        site = unit.site if unit else (Site.query.filter_by(name=c["site"]).first() if c.get("site") else None)
+        if not item:
+            if c.get("only_existing") or not c.get("category") or not (unit or site):
+                skipped += 1
+                continue
+            item = ComplianceItem(lv_key=c["key"], kind=c.get("kind", "certificate"), category=c["category"], unit_id=unit.id if unit else None, site_id=site.id)
+            db.session.add(item)
+            added += 1
+        else:
+            updated += 1
+        for field in ("category", "supplier", "reference"):
+            if c.get(field):
+                setattr(item, field, c[field][:200] if field != "category" else c[field][:100])
+        if c.get("expiry"):
+            new = parse_date(c["expiry"])
+            if not item.expiry_date or not c.get("later_only") or new > item.expiry_date:  # never swap a later date for an earlier one
+                item.expiry_date = new
+        if c.get("link"):
+            item.link = clean_link(c["link"])
+    audit("compliance updated from file", f"{added} added, {updated} updated, {skipped} skipped")
+    return {"added": added, "updated": updated, "skipped": skipped}
+
+
 def import_payload(p):
     """Load an import file (see tools/lv_to_import.py). Records are matched on their source id, so re-importing updates rather than duplicates."""
     counts = defaultdict(int)

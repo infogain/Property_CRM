@@ -1,12 +1,13 @@
 import datetime as dt
 import io
+import json
 from decimal import Decimal
 
 import pytest
 
 from app import create_app
 from app import services as sv
-from app.models import BankAccount, BankLine, Charge, Contact, Payment, Site, Tenancy, Unit, User, db
+from app.models import BankAccount, BankLine, Charge, Contact, Payment, Site, Tenancy, Unit, User, db, ComplianceItem
 from werkzeug.security import generate_password_hash
 
 PASSWORD = "correct horse battery"
@@ -236,3 +237,32 @@ def test_tenancies_can_be_searched(app, client):
     assert "Nothing matches that search." in client.get("/tenancies?q=zzzznobody").data.decode()
     assert unit in client.get(f"/tenancies?show=all&q={unit.split()[0]}+{surname.lower()}").data.decode()
     assert "Nothing matches" in client.get(f"/tenancies?show=ended&q={surname}").data.decode()
+
+
+def test_compliance_items_can_carry_a_document_link_and_load_from_a_file(app, client):
+    with app.app_context():
+        u = Unit.query.first()
+        u.lv_id = 901
+        db.session.add(ComplianceItem(lv_key="certificate-1-901", category="EPC", unit_id=u.id, site_id=u.site_id, expiry_date=dt.date(2032, 3, 24)))
+        db.session.commit()
+        site = u.site.name
+    items = [{"key": "dbx-901-electrical", "category": "Electrical", "unit": 901, "expiry": "2028-10-20", "reference": "EICR inspected 2023-10-20", "link": "https://www.dropbox.com/home/x?preview=a.pdf"},
+             {"key": "certificate-1-901", "expiry": "2031-01-01", "later_only": True, "link": "javascript:alert(1)"},
+             {"key": "dbx-site-fra", "category": "Fire risk assessment", "site": site, "link": "https://www.dropbox.com/home/y"},
+             {"key": "nothing-there", "only_existing": True, "link": "https://www.dropbox.com/home/z"}]
+    payload = json.dumps({"format": "gain-compliance-1", "items": items}).encode()
+    for expected in (b"2 added, 1 updated, 1 skipped", b"0 added, 3 updated, 1 skipped"):
+        r = client.post("/settings", data={"action": "import", "file": (io.BytesIO(payload), "c.json")}, content_type="multipart/form-data", follow_redirects=True)
+        assert expected in r.data
+    with app.app_context():
+        epc = ComplianceItem.query.filter_by(lv_key="certificate-1-901").one()
+        assert epc.expiry_date == dt.date(2032, 3, 24) and epc.link is None  # the earlier date and the unsafe link were both refused
+        el = ComplianceItem.query.filter_by(lv_key="dbx-901-electrical").one()
+        assert el.link.startswith("https://www.dropbox.com/") and ComplianceItem.query.count() == 3
+        eid = el.id
+    page = client.get("/compliance").data.decode()
+    assert 'href="https://www.dropbox.com/home/x?preview=a.pdf"' in page and "No document linked (1)" in page
+    client.post("/compliance", data={"id": eid, "category": "Electrical", "kind": "certificate", "unit_id": "", "site_id": "", "expiry": "2029-01-01", "link": "https://www.dropbox.com/home/new"})
+    with app.app_context():
+        assert db.session.get(ComplianceItem, eid).link == "https://www.dropbox.com/home/new"
+    assert client.get(f"/compliance?edit={eid}&show=attention").status_code == 200
