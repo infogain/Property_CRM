@@ -416,7 +416,7 @@ def match_place(text):
         return site, (units[0] if len(units) == 1 else None)
     if not site:
         return None, None
-    units = [u for u in site.units if not u.archived and re.match(rf"\s*{UNIT_WORDS}\s*{number.group(1)}\b", u.name.lower())]
+    units = [u for u in site.units if not u.archived and re.match(rf"\s*(?:{UNIT_WORDS}\s*)?{number.group(1)}\b", u.name.lower())]  # a unit may be named "Flat 10B ..." or just "10B ..."
     return site, (units[0] if len(units) == 1 else None)
 
 

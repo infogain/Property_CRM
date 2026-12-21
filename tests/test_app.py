@@ -373,10 +373,11 @@ def test_jobs_from_asana_are_placed_and_keep_what_is_entered_here(app, client, m
         other = Site(name="Other Court, Town")
         db.session.add(other)
         db.session.flush()
-        db.session.add_all([Unit(site_id=other.id, name="Flat 1 Other Court"), Unit(site_id=other.id, name="Flat 11 Other Court")])
+        db.session.add_all([Unit(site_id=other.id, name="Flat 1 Other Court"), Unit(site_id=other.id, name="Flat 11 Other Court"), Unit(site_id=other.id, name="11B Other Court")])
         db.session.commit()
         uid = Unit.query.filter_by(name="Flat 1, Test House").one().id
         assert sv.match_place("Roof leak Flat 1 TH")[1].id == uid and sv.match_place("flat 1 other court boiler")[1].name == "Flat 1 Other Court"
+        assert sv.match_place("Flat 11b Other Court sink")[1].name == "11B Other Court" and sv.match_place("Flat 11 Other Court sink")[1].name == "Flat 11 Other Court"
         assert sv.match_place("Flat 1 black mould") == (None, None)  # no site named, so it is not guessed
         assert sv.match_place("Other Court gutters")[1] is None and sv.match_place("Other Court gutters")[0].name == "Other Court, Town"
         assert sv.match_place("Bath in flat 7 TH")[1] is None  # no such flat
