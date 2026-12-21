@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block body %}
+<h1>Compliance</h1><p class="sub">Certificates and insurance with their expiry dates. Amber means 90 days or fewer remain.</p>
+<div class="card noprint"><details><summary>Add a certificate or policy</summary><form method="post" class="form">{{ csrf() }}
+  <div><label for="k">Kind</label><select id="k" name="kind"><option value="certificate">Certificate</option><option value="insurance">Insurance</option></select></div>
+  <div><label for="c">What it is</label><input id="c" name="category" list="cats" required><datalist id="cats">{% for x in ['Gas','Electrical','EPC','Fire Alarm Service','Emergency Lighting Service','Legionella','HMO licence','Buildings insurance'] %}<option value="{{ x }}">{% endfor %}</datalist></div>
+  <div><label for="u">Unit (leave blank for a whole site)</label><select id="u" name="unit_id"><option value="">Whole site</option>{% for x in units %}<option value="{{ x.id }}">{{ x.name }}</option>{% endfor %}</select></div>
+  <div><label for="s">Site</label><select id="s" name="site_id"><option value="">Choose if no unit</option>{% for x in sites %}<option value="{{ x.id }}">{{ x.name }}</option>{% endfor %}</select></div>
+  <div><label for="e">Expiry date</label><input id="e" name="expiry" type="date"></div><div><label for="sp">Supplier</label><input id="sp" name="supplier"></div><div><label for="r">Reference</label><input id="r" name="reference"></div><button>Save</button></form></details></div>
+<div class="card"><h2>All items</h2><div class="scroll"><table><thead><tr><th>Item</th><th>Kind</th><th>Where</th><th>Expiry</th><th>Status</th><th>Supplier</th><th></th></tr></thead><tbody>
+{% for i in items %}{% set g = rag(i) %}<tr><td>{{ i.category }}</td><td>{{ i.kind|capitalize }}</td><td>{% if i.unit %}<a href="{{ url_for('main.unit', uid=i.unit.id) }}">{{ i.unit.name }}</a>{% else %}{{ i.site.name if i.site else '' }} (whole site){% endif %}</td><td>{{ i.expiry_date|d }}</td>
+<td><span class="chip {{ g[0] }}">{{ g[1] }}</span></td><td>{{ i.supplier or '' }}</td><td class="noprint"><form method="post">{{ csrf() }}<input type="hidden" name="id" value="{{ i.id }}"><button name="action" value="archive" class="sec">Archive</button></form></td></tr>
+{% else %}<tr><td colspan="7" class="mut">Nothing recorded.</td></tr>{% endfor %}</tbody></table></div></div>
+<div class="card"><h2>Let units: what is held against each</h2><p class="sub">"Not recorded" means nothing of that type is held against the unit. A site-wide certificate may cover it, or it may not be needed.</p><div class="scroll"><table><thead><tr><th>Site</th><th>Unit</th>{% for c in cats %}<th>{{ c }}</th>{% endfor %}</tr></thead><tbody>
+{% for u in let_units %}<tr><td>{{ u.site.name }}</td><td>{{ u.name }}</td>{% for c in cats %}{% set i = held.get(u.id, {}).get(c) %}<td>{% if i %}{% set g = rag(i) %}<span class="chip {{ g[0] }}">{{ i.expiry_date|d or 'Held' }}</span>{% else %}<span class="chip none">Not recorded</span>{% endif %}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="5" class="mut">No let units.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

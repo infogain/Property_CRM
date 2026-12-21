@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block body %}
+<h1>Documents</h1><p class="sub">An index of {{ total }} document(s) held outside this system. Files themselves are not stored here; the location column says where each one is.</p>
+<div class="card noprint"><form method="get" class="row"><input name="q" value="{{ q }}" placeholder="Search name or folder" aria-label="Search documents"><button class="sec">Search</button></form></div>
+<div class="card"><div class="scroll"><table><thead><tr><th>Name</th><th>Folder</th><th>Created</th><th class="n">Size (KB)</th><th>Location</th></tr></thead><tbody>
+{% for d in rows %}<tr><td>{{ d.name }}{% if d.signed %} <span class="chip ok">Signed</span>{% endif %}</td><td>{{ d.folder or '' }}</td><td>{{ d.created|d }}</td><td class="n">{{ d.size_kb or '' }}</td><td class="small mut">{{ d.location or '' }}</td></tr>
+{% else %}<tr><td colspan="5" class="mut">None.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

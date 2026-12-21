@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ a.name }}</h1><p class="sub">{{ a.bank or 'Bank account' }}{% if a.last4 %} ending {{ a.last4 }}{% endif %}{% if a.statement_balance is not none %} · statement balance {{ a.statement_balance|gbp }}{% if a.statement_date %} on {{ a.statement_date|d }}{% endif %}{% endif %}</p>
+<div class="card noprint"><h2>Upload a statement</h2><form method="post" enctype="multipart/form-data" class="form">{{ csrf() }}<div><label for="st">CSV file from online banking</label><input id="st" type="file" name="statement" accept=".csv,text/csv" required></div><button>Upload</button></form>
+<p class="small mut gap">Lines already held are skipped, so overlapping statements are safe to upload.</p></div>
+<div class="card"><h2>Receipts to match</h2><p class="sub">A match is proposed where the surname, the rent or the balance due lines up. Nothing is posted until you confirm.</p><div class="scroll"><table><thead><tr><th>Date</th><th>Description</th><th class="n">Received</th><th>Match to</th><th></th></tr></thead><tbody>
+{% for ln, sug in money_in %}<tr><td>{{ ln.date|d }}</td><td>{{ ln.description }}</td><td class="n">{{ ln.amount|gbp }}</td>
+<td><form method="post" action="{{ url_for('main.bank_line', lid=ln.id) }}" id="f{{ ln.id }}">{{ csrf() }}<select name="tenancy_id" aria-label="Tenancy"><option value="">Choose a tenancy</option>
+{% for t in tenancies %}<option value="{{ t.id }}" {{ 'selected' if sug and sug[0].tenancy.id == t.id }}>{{ t.unit.name }}: {{ t.tenant_names }}</option>{% endfor %}</select></form>
+<div class="small mut">{% if sug %}Proposed because {{ sug[0].why }}{% else %}No confident match: needs a person{% endif %}</div></td>
+<td class="noprint"><button form="f{{ ln.id }}" name="action" value="match">Confirm</button> <button form="f{{ ln.id }}" name="action" value="ignore" class="sec" formnovalidate>Not rent</button></td></tr>
+{% else %}<tr><td colspan="5" class="mut">Nothing waiting.</td></tr>{% endfor %}</tbody></table></div></div>
+{% if money_out %}<div class="card"><h2>Money out</h2><p class="sub">Expenses are not recorded in this version. Set these aside so they stop showing.</p><table><thead><tr><th>Date</th><th>Description</th><th class="n">Paid out</th><th></th></tr></thead><tbody>
+{% for ln in money_out %}<tr><td>{{ ln.date|d }}</td><td>{{ ln.description }}</td><td class="n">{{ (-ln.amount)|gbp }}</td><td><form method="post" action="{{ url_for('main.bank_line', lid=ln.id) }}">{{ csrf() }}<button name="action" value="ignore" class="sec">Set aside</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<div class="card"><h2>Recently dealt with</h2><table><thead><tr><th>Date</th><th>Description</th><th class="n">Amount</th><th>Outcome</th></tr></thead><tbody>
+{% for ln in done %}<tr><td>{{ ln.date|d }}</td><td>{{ ln.description }}</td><td class="n">{{ ln.amount|gbp }}</td><td>{% if ln.status == 'matched' and ln.payment and ln.payment.tenancy %}Matched to <a href="{{ url_for('main.tenancy', tid=ln.payment.tenancy.id) }}">{{ ln.payment.tenancy.unit.name }}</a>{% else %}Set aside{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="mut">Nothing yet.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

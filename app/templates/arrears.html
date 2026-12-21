@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block body %}
+<div class="row"><h1>Arrears pack</h1><span class="right noprint"><a class="btn sec" href="{{ url_for('main.arrears', format='csv') }}">Download CSV</a></span></div>
+<p class="sub">{{ pack|length }} tenanc{{ 'y' if pack|length == 1 else 'ies' }} overdue, {{ total|gbp }} in total, as at {{ on|d }}. Each draft is for a person to review and send. This system does not send email.</p>
+{% for r in pack %}{% set t = r.tenancy %}<div class="card {{ 'red' if r.pos.days > 14 else 'amber' }}">
+<div class="row"><h2><a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.unit.name }}</a>: {{ t.tenant_names }}</h2><span class="right chip {{ 'bad' if r.pos.days > 14 else 'warn' }}">Overdue {{ r.pos.days }} days</span></div>
+<div class="grid2"><div><dl><dt>Overdue</dt><dd><strong>{{ r.pos.overdue|gbp }}</strong> across {{ r.charges|length }} charge(s)</dd><dt>Oldest unpaid</dt><dd>{{ r.pos.oldest|d }}</dd>
+<dt>Last payment</dt><dd>{% if r.pos.last_date %}{{ r.pos.last_date|d }}, {{ r.pos.last_amount|gbp }}{% else %}None recorded{% endif %}</dd>
+<dt>Contact</dt><dd>{% for c in t.tenants %}{{ c.email or 'no email' }}{% if c.phone %} · {{ c.phone }}{% endif %}<br>{% endfor %}</dd><dt>Suggested step</dt><dd>{{ r.step }}</dd></dl>
+<button data-copy="draft{{ loop.index }}" class="noprint">Copy email</button></div>
+<div><label for="draft{{ loop.index }}">Draft email (edit before sending)</label><textarea id="draft{{ loop.index }}">{{ r.draft }}</textarea></div></div></div>
+{% else %}<div class="card">No overdue rent.</div>{% endfor %}
+{% endblock %}

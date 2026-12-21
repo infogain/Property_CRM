@@ -1,0 +1,27 @@
+# Render blueprint: one web service and one Postgres database, both in Frankfurt (EU).
+databases:
+  - name: property-crm-db
+    plan: free
+    region: frankfurt
+services:
+  - type: web
+    name: property-crm
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn "app:create_app()" --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: property-crm-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: TASK_TOKEN
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false

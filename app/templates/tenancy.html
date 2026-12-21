@@ -1,0 +1,34 @@
+{% extends "base.html" %}{% block body %}
+<div class="row"><h1>{{ t.unit.name }}</h1><span class="chip {{ chip[0] }}">{{ chip[1] }}</span>{% if t.status == 'ended' %}<span class="chip none">Ended</span>{% endif %}
+  <span class="right noprint"><button class="sec" data-print>Print statement</button></span></div>
+<p class="sub">{{ t.unit.site.name }} · <a href="{{ url_for('main.unit', uid=t.unit.id) }}">unit record</a></p>
+<div class="grid2">
+<div class="card"><h2>Tenancy</h2><dl>
+  <dt>Tenant</dt><dd>{% for c in t.tenants %}<a href="{{ url_for('main.contact', cid=c.id) }}">{{ c.display_name }}</a>{% if c.email %} · {{ c.email }}{% endif %}{% if c.phone %} · {{ c.phone }}{% endif %}<br>{% else %}<span class="mut">None recorded</span>{% endfor %}</dd>
+  <dt>Type</dt><dd>{{ t.tenancy_type|ttype }}</dd><dt>Started</dt><dd>{{ t.start_date|d }}{% if t.fixed_term_end %} · fixed term to {{ t.fixed_term_end|d }}{% endif %}{% if t.end_date %} · ended {{ t.end_date|d }}{% endif %}</dd>
+  <dt>Rent</dt><dd>{{ t.rent_amount|gbp }} every {{ t.rent_every if t.rent_every and t.rent_every > 1 else '' }} {{ t.rent_period }}{% if t.status == 'current' %} · next charge {{ t.next_charge_date|d or 'not scheduled' }}{% endif %}</dd>
+  <dt>Balance due</dt><dd><strong>{{ p.out|gbp if p else '£0.00' }}</strong>{% if p and p.overdue > 0 %} ({{ p.overdue|gbp }} overdue since {{ p.oldest|d }}){% endif %}</dd>
+  <dt>Last payment</dt><dd>{% if p and p.last_date %}{{ p.last_date|d }}, {{ p.last_amount|gbp }}{% else %}None recorded{% endif %}</dd></dl></div>
+<div class="card noprint"><h2>Record money received</h2><form method="post" action="{{ url_for('main.tenancy_payment', tid=t.id) }}" class="form">{{ csrf() }}
+  <div><label for="pa">Amount (£)</label><input id="pa" name="amount" inputmode="decimal" value="{{ '%.2f'|format(p.out) if p and p.out > 0 else '' }}" required></div>
+  <div><label for="pd">Date received</label><input id="pd" name="date" type="date" value="{{ on.isoformat() }}" required></div>
+  <div><label for="pc">Paid into</label><select id="pc" name="account_id"><option value="">Not stated</option>{% for a in accounts %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select></div>
+  <div><label for="pr">Reference</label><input id="pr" name="reference"></div><button>Record payment</button></form>
+  <p class="small mut gap">Payments are set against the oldest unpaid charges first. Anything left over is held as credit.</p>
+  <details><summary>Add a one-off charge</summary><form method="post" action="{{ url_for('main.tenancy_charge', tid=t.id) }}" class="form">{{ csrf() }}
+    <div><label for="ca">Amount (£)</label><input id="ca" name="amount" inputmode="decimal" required></div><div><label for="cd">Due date</label><input id="cd" name="date" type="date" value="{{ on.isoformat() }}" required></div>
+    <div><label for="ck">Kind</label><select id="ck" name="kind"><option value="rent">Rent</option><option value="deposit">Deposit</option><option value="other">Other</option></select></div>
+    <div><label for="cx">Description</label><input id="cx" name="description"></div><button class="sec">Add charge</button></form></details>
+  <details><summary>Checks, deposit and notes</summary><form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}">{{ csrf() }}<input type="hidden" name="action" value="checks">
+    <p><label class="inline"><input type="checkbox" name="agreement_signed" {{ 'checked' if t.agreement_signed }}> Agreement signed</label><label class="inline"><input type="checkbox" name="deposit_protected" {{ 'checked' if t.deposit_protected }}> Deposit protected</label>
+    <label class="inline"><input type="checkbox" name="right_to_rent_checked" {{ 'checked' if t.right_to_rent_checked }}> Right to rent checked</label><label class="inline"><input type="checkbox" name="auto_charge" {{ 'checked' if t.auto_charge }}> Raise rent automatically</label></p>
+    <div class="form"><div><label for="da">Deposit held (£)</label><input id="da" name="deposit_amount" inputmode="decimal" value="{{ '%.2f'|format(t.deposit_amount) if t.deposit_amount else '' }}"></div></div>
+    <label for="tn" class="gap">Notes</label><textarea id="tn" name="notes" class="short">{{ t.notes or '' }}</textarea><p><button class="sec">Save</button></p></form></details>
+  {% if t.status == 'current' %}<details><summary>Change rent or end the tenancy</summary>
+    <form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}" class="form">{{ csrf() }}<input type="hidden" name="action" value="rent"><div><label for="nr">New rent (£)</label><input id="nr" name="rent" inputmode="decimal" required></div><button class="sec">Change rent</button></form>
+    <form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}" class="form">{{ csrf() }}<input type="hidden" name="action" value="end"><div><label for="ed">End date</label><input id="ed" name="end_date" type="date" required></div><button class="danger">End tenancy</button></form></details>{% endif %}
+</div></div>
+<div class="card"><h2>Statement of account</h2><p class="sub">{{ t.tenant_names }} · {{ t.unit.name }} · as at {{ on|d }} · newest first</p><div class="scroll"><table><thead><tr><th>Date</th><th>Entry</th><th>Reference</th><th>Detail</th><th class="n">Charged</th><th class="n">Paid</th><th class="n">Balance</th></tr></thead><tbody>
+{% for e in entries %}<tr><td>{{ e.date|d }}</td><td>{{ e.kind }}{% if e.kind == 'Charge' and e.due > 0 %} <span class="chip {{ 'warn' if e.date < on else 'info' }}">{{ e.due|gbp }} unpaid</span>{% endif %}</td><td>{{ e.ref }}</td><td class="mut small">{{ e.detail }}</td>
+<td class="n">{{ e.charge|gbp }}</td><td class="n">{{ e.paid|gbp }}</td><td class="n"><strong>{{ e.balance|gbp }}</strong></td></tr>{% else %}<tr><td colspan="7" class="mut">No charges or payments yet.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

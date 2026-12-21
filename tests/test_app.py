@@ -1,0 +1,142 @@
+import datetime as dt
+import io
+from decimal import Decimal
+
+import pytest
+
+from app import create_app
+from app import services as sv
+from app.models import BankAccount, BankLine, Charge, Contact, Payment, Site, Tenancy, Unit, User, db
+from werkzeug.security import generate_password_hash
+
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture()
+def app(tmp_path):
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 't.db'}", "WTF_CSRF_ENABLED": False, "SESSION_COOKIE_SECURE": False, "AUTO_CHARGE": False})
+    with app.app_context():
+        db.session.add(User(email="owner@example.com", password_hash=generate_password_hash(PASSWORD)))
+        site = Site(name="Test House")
+        db.session.add(site)
+        db.session.flush()
+        unit = Unit(site_id=site.id, name="Flat 1, Test House")
+        tenant = Contact(display_name="Mr Sam Example", email="sam@example.com")
+        db.session.add_all([unit, tenant])
+        db.session.flush()
+        t = Tenancy(unit_id=unit.id, start_date=dt.date(2026, 1, 31), rent_amount=Decimal("600"), rent_every=1, rent_period="month", rent_anchor=dt.date(2026, 1, 31), next_charge_date=dt.date(2026, 1, 31))
+        t.tenants = [tenant]
+        db.session.add_all([t, BankAccount(name="Main account")])
+        db.session.commit()
+        yield app
+
+
+@pytest.fixture()
+def client(app):
+    c = app.test_client()
+    c.post("/login", data={"email": "owner@example.com", "password": PASSWORD})
+    return c
+
+
+def test_pages_need_a_login(app):
+    c = app.test_client()
+    for path in ["/", "/tenancies", "/arrears", "/settings", "/charges?format=csv"]:
+        r = c.get(path)
+        assert r.status_code == 302 and "/login" in r.headers["Location"]
+    assert c.get("/healthz").status_code == 200
+
+
+def test_wrong_password_is_refused_and_locks_after_five(app):
+    c = app.test_client()
+    for _ in range(5):
+        assert c.post("/login", data={"email": "owner@example.com", "password": "nope"}).status_code == 200
+    assert c.post("/login", data={"email": "owner@example.com", "password": PASSWORD}).status_code == 200  # locked, so still on the login page
+    assert c.get("/").status_code == 302
+
+
+def test_csrf_is_enforced_when_enabled(tmp_path):
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'c.db'}", "SESSION_COOKIE_SECURE": False})
+    assert app.test_client().post("/login", data={"email": "a@b.c", "password": "x"}).status_code == 400
+
+
+def test_rent_cycle_keeps_month_end_and_is_idempotent(app):
+    with app.app_context():
+        made = sv.raise_due_charges(dt.date(2026, 4, 30))
+        assert [c.date for c in made] == [dt.date(2026, 1, 31), dt.date(2026, 2, 28), dt.date(2026, 3, 31), dt.date(2026, 4, 30)]
+        assert made[1].period_end == dt.date(2026, 3, 30)
+        db.session.commit()
+        assert sv.raise_due_charges(dt.date(2026, 4, 30)) == []
+        assert Tenancy.query.one().next_charge_date == dt.date(2026, 5, 31)
+
+
+def test_payment_goes_to_oldest_charge_first_and_keeps_credit(app):
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 3, 31))
+        t = Tenancy.query.one()
+        _, left = sv.record_payment(t, Decimal("900"), dt.date(2026, 4, 1), "ref")
+        db.session.commit()
+        p = sv.positions(dt.date(2026, 4, 1))[t.id]
+        assert left == 0 and p["out"] == Decimal("900.00") and p["oldest"] == dt.date(2026, 2, 28)
+        _, left = sv.record_payment(t, Decimal("1000"), dt.date(2026, 4, 2))
+        db.session.commit()
+        assert left == Decimal("100.00") and sv.positions(dt.date(2026, 4, 2))[t.id]["out"] == 0
+        assert sv.statement(t)[-1]["balance"] == Decimal("-100.00")
+
+
+def test_arrears_pack_drafts_a_polite_email(app):
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 2, 1))
+        db.session.commit()
+        pack = sv.arrears_pack(dt.date(2026, 2, 5))
+        assert len(pack) == 1 and pack[0]["pos"]["days"] == 5 and pack[0]["step"] == "Friendly first reminder"
+        assert "Dear Mr Example" in pack[0]["draft"] and "late fee" not in pack[0]["draft"].lower()
+
+
+def test_bank_statement_upload_match_and_no_duplicates(app, client):
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 1, 31))
+        db.session.commit()
+        aid = BankAccount.query.one().id
+    csv_text = "Transaction Date,Transaction Type,Transaction Description,Debit Amount,Credit Amount,Balance\n31/01/2026,FPI,S EXAMPLE RENT,,600.00,1600.00\n31/01/2026,DD,WATER CO,45.10,,1554.90\n"
+    for expected in (b"2 new line", b"0 new line"):
+        r = client.post(f"/bank/{aid}", data={"statement": (io.BytesIO(csv_text.encode()), "s.csv")}, content_type="multipart/form-data", follow_redirects=True)
+        assert expected in r.data
+    with app.app_context():
+        line = BankLine.query.filter(BankLine.amount > 0).one()
+        t = Tenancy.query.one()
+        sug = sv.suggest_matches(line, [t], sv.positions(dt.date(2026, 2, 1)))
+        assert sug and sug[0]["tenancy"].id == t.id and sug[0]["score"] >= 8
+        lid, tid = line.id, t.id
+    client.post(f"/bank/line/{lid}", data={"action": "match", "tenancy_id": tid})
+    with app.app_context():
+        assert BankLine.query.get(lid).status == "matched" and Payment.query.count() == 1
+        assert sv.positions(dt.date(2026, 2, 1))[tid]["out"] == 0
+
+
+def test_import_is_repeatable(app, client):
+    payload = {"format": "property-crm-import-1", "units": [{"id": 9, "site": "S", "name": "U9"}], "contacts": [{"id": 5, "name": "Ms A Tenant"}],
+               "tenancies": [{"id": 7, "unit": 9, "status": "current", "start": "2026-01-01", "rent": 500, "next_charge": "2027-01-01", "tenants": [5]}],
+               "charges": [{"id": 1, "tenancy": 7, "number": "INV-0001", "date": "2026-12-01", "amount": 500}], "payments": [{"id": 2, "tenancy": 7, "contact": 5, "date": "2026-12-02", "amount": 200}],
+               "allocations": [{"payment": 2, "charge": 1, "amount": 200}], "settings": {"next_charge_number": 2}}
+    import json
+    for _ in range(2):
+        r = client.post("/settings", data={"action": "import", "file": (io.BytesIO(json.dumps(payload).encode()), "i.json")}, content_type="multipart/form-data", follow_redirects=True)
+        assert b"Import complete" in r.data
+    with app.app_context():
+        assert Charge.query.filter_by(lv_id=1).count() == 1 and Payment.query.filter_by(lv_id=2).count() == 1
+        t = Tenancy.query.filter_by(lv_id=7).one()
+        assert sv.positions(dt.date(2026, 12, 21))[t.id]["out"] == Decimal("300.00")
+    r = client.post("/settings", data={"action": "import", "file": (io.BytesIO(b'{"format": "other"}'), "x.json")}, content_type="multipart/form-data", follow_redirects=True)
+    assert b"Import failed" in r.data
+
+
+def test_every_page_renders(app, client):
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 3, 31))
+        db.session.commit()
+        tid, uid, cid, aid = Tenancy.query.one().id, Unit.query.one().id, Contact.query.one().id, BankAccount.query.one().id
+    for path in ["/", "/units", f"/units/{uid}", "/tenancies", "/tenancies?show=all", f"/tenancies/{tid}", "/contacts", f"/contacts/{cid}", "/charges", "/charges?show=all&format=csv", "/payments",
+                 "/arrears", "/arrears?format=csv", "/bank", f"/bank/{aid}", "/compliance", "/reports", "/reports?format=aged", "/reports?format=roll", "/documents", "/settings"]:
+        r = client.get(path)
+        assert r.status_code == 200, path
+    assert "default-src 'self'" in client.get("/").headers["Content-Security-Policy"]

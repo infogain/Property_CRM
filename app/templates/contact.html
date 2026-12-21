@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ c.display_name }}</h1><p class="sub">{{ c.tags or 'Contact' }}</p>
+<div class="grid2"><div class="card"><h2>Details</h2><form method="post">{{ csrf() }}
+  <label for="n">Name</label><input id="n" name="display_name" value="{{ c.display_name }}" required>
+  <label for="co" class="gap">Company</label><input id="co" name="company" value="{{ c.company or '' }}">
+  <label for="e" class="gap">Email</label><input id="e" name="email" type="email" value="{{ c.email or '' }}">
+  <label for="p" class="gap">Phone</label><input id="p" name="phone" value="{{ c.phone or '' }}">
+  <label for="a" class="gap">Address</label><input id="a" name="address" value="{{ c.address or '' }}">
+  <label for="t" class="gap">Tags</label><input id="t" name="tags" value="{{ c.tags or '' }}">
+  <label for="no" class="gap">Notes</label><textarea id="no" name="notes" class="short">{{ c.notes or '' }}</textarea>
+  <p><label class="inline"><input type="checkbox" name="archived" {{ 'checked' if c.archived }}> Archived</label></p><button>Save</button></form></div>
+<div class="card"><h2>Tenancies</h2><table><thead><tr><th>Unit</th><th>Started</th><th>Status</th></tr></thead><tbody>
+{% for t in c.tenancies %}<tr><td><a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.unit.name }}</a></td><td>{{ t.start_date|d }}</td><td>{{ t.status|capitalize }}</td></tr>{% else %}<tr><td colspan="3" class="mut">None.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

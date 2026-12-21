@@ -1,0 +1,510 @@
+"""All pages. Every route except login and the health check needs a signed-in user (enforced in create_app)."""
+import csv
+import datetime as dt
+import io
+import json
+from collections import defaultdict
+from decimal import Decimal, InvalidOperation
+
+from flask import Blueprint, Response, flash, redirect, render_template, request, session, url_for
+from flask_wtf.csrf import generate_csrf
+from markupsafe import Markup
+from werkzeug.security import check_password_hash
+
+from . import services as sv
+from .models import (Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment, Site, Tenancy, Unit,
+                     User, db)
+
+bp = Blueprint("main", __name__)
+
+
+def register_filters(app):
+    app.jinja_env.filters["gbp"] = lambda v: "" if v is None else ("-" if Decimal(str(v)) < 0 else "") + f"£{abs(Decimal(str(v))):,.2f}"
+    app.jinja_env.filters["d"] = lambda v: v.strftime("%d %b %Y") if v else ""
+    app.jinja_env.filters["ttype"] = lambda v: sv.TENANCY_TYPES.get(v, v or "")
+    app.jinja_env.globals["today"] = sv.today
+    app.jinja_env.globals["csrf"] = lambda: Markup('<input type="hidden" name="csrf_token" value="%s">') % generate_csrf()
+
+
+def _amount(name):
+    try:
+        return sv.money(request.form.get(name, "").replace("£", "").replace(",", "").strip())
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _csv(filename, header, rows):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows(rows)
+    return Response(buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _status_chip(p, on):
+    if not p or p["out"] <= 0:
+        return ("ok", "Up to date")
+    if p["overdue"] > 0:
+        return ("bad" if p["days"] > 14 else "warn", f"Overdue {p['days']} day{'' if p['days'] == 1 else 's'}")
+    return ("info", "Due")
+
+
+# ---------------------------------------------------------------- sign in
+
+@bp.get("/healthz")
+def healthz():
+    return "ok"
+
+
+@bp.route("/login", methods=["GET", "POST"])
+def login():
+    no_users = User.query.first() is None
+    if request.method == "POST" and not no_users:
+        email = request.form.get("email", "").strip().lower()
+        user = User.query.filter_by(email=email).first()
+        now = dt.datetime.utcnow()
+        if user and user.locked_until and user.locked_until > now:
+            flash("Too many failed attempts. Try again in 15 minutes.", "bad")
+        elif user and check_password_hash(user.password_hash, request.form.get("password", "")):
+            user.failed_logins, user.locked_until = 0, None
+            session.clear()
+            session.permanent = True
+            session["uid"], session["email"] = user.id, user.email
+            db.session.add(Audit(user_email=user.email, action="signed in"))
+            db.session.commit()
+            nxt = request.args.get("next", "")
+            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("main.dashboard"))
+        else:
+            if user:
+                user.failed_logins = (user.failed_logins or 0) + 1
+                if user.failed_logins >= 5:
+                    user.locked_until, user.failed_logins = now + dt.timedelta(minutes=15), 0
+                db.session.commit()
+            flash("Email or password not recognised.", "bad")
+    return render_template("login.html", no_users=no_users)
+
+
+@bp.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("main.login"))
+
+
+# ---------------------------------------------------------------- dashboard
+
+@bp.get("/")
+def dashboard():
+    on = sv.today()
+    pos = sv.positions(on)
+    current = Tenancy.query.filter_by(status="current").all()
+    units = Unit.query.filter_by(archived=False, lettable=True).all()
+    let_ids = {t.unit_id for t in current}
+    by_site = defaultdict(lambda: {"units": 0, "let": 0, "out": sv.D0, "overdue": sv.D0, "roll": sv.D0})
+    for u in units:
+        by_site[u.site.name]["units"] += 1
+        by_site[u.site.name]["let"] += 1 if u.id in let_ids else 0
+    for t in Tenancy.query.all():
+        p = pos.get(t.id)
+        s = by_site[t.unit.site.name]
+        if p:
+            s["out"] += p["out"]
+            s["overdue"] += p["overdue"]
+        if t.status == "current" and t.rent_amount:
+            s["roll"] += _monthly(t)
+    soon = on + dt.timedelta(days=90)
+    expiring = ComplianceItem.query.filter(ComplianceItem.archived.is_(False), ComplianceItem.expiry_date.isnot(None), ComplianceItem.expiry_date <= soon).order_by(ComplianceItem.expiry_date).all()
+    totals = {"units": len(units), "let": len([u for u in units if u.id in let_ids]), "out": sum((p["out"] for p in pos.values()), sv.D0),
+              "overdue": sum((p["overdue"] for p in pos.values()), sv.D0), "roll": sum((s["roll"] for s in by_site.values()), sv.D0),
+              "bank": BankLine.query.filter(BankLine.status == "unmatched", BankLine.amount > 0).count(), "tenancies": len(current)}
+    worst = sorted([(t, pos[t.id]) for t in Tenancy.query.all() if pos.get(t.id) and pos[t.id]["overdue"] > 0], key=lambda r: -r[1]["days"])[:8]
+    return render_template("dashboard.html", totals=totals, by_site=sorted(by_site.items()), expiring=expiring, worst=worst, on=on, empty=not units)
+
+
+def _monthly(t):
+    amt, every = sv.money(t.rent_amount), Decimal(t.rent_every or 1)
+    factor = {"week": Decimal(52) / Decimal(12), "year": Decimal(1) / Decimal(12)}.get(t.rent_period, Decimal(1))
+    return (amt * factor / every).quantize(Decimal("0.01"))
+
+
+# ---------------------------------------------------------------- units
+
+@bp.route("/units", methods=["GET", "POST"])
+def units():
+    if request.method == "POST":
+        name, site_name = request.form.get("name", "").strip(), request.form.get("site", "").strip()
+        if not name or not site_name:
+            flash("A unit needs a name and a site.", "bad")
+        else:
+            site = Site.query.filter_by(name=site_name).first() or Site(name=site_name)
+            db.session.add(site)
+            db.session.flush()
+            db.session.add(Unit(site_id=site.id, name=name, address=request.form.get("address", "").strip() or None, postcode=request.form.get("postcode", "").strip() or None))
+            sv.audit("unit added", name)
+            db.session.commit()
+            flash("Unit added.", "ok")
+        return redirect(url_for("main.units"))
+    pos = sv.positions()
+    sites = Site.query.order_by(Site.name).all()
+    return render_template("units.html", sites=sites, pos=pos)
+
+
+@bp.get("/units/<int:uid>")
+def unit(uid):
+    u = db.get_or_404(Unit, uid)
+    items = ComplianceItem.query.filter((ComplianceItem.unit_id == u.id) | ((ComplianceItem.site_id == u.site_id) & ComplianceItem.unit_id.is_(None))).order_by(ComplianceItem.expiry_date).all()
+    return render_template("unit.html", u=u, items=items, pos=sv.positions(), on=sv.today())
+
+
+# ---------------------------------------------------------------- tenancies
+
+@bp.route("/tenancies", methods=["GET", "POST"])
+def tenancies():
+    if request.method == "POST":
+        u = db.session.get(Unit, request.form.get("unit_id", type=int) or 0)
+        tenant_ids = request.form.getlist("tenant_ids", type=int)
+        rent, start = _amount("rent"), sv.parse_date(request.form.get("start"))
+        if not u or not tenant_ids or not rent or not start:
+            flash("A tenancy needs a unit, at least one tenant, a rent and a start date.", "bad")
+        elif u.current_tenancy:
+            flash("That unit already has a current tenancy. End it first.", "bad")
+        else:
+            first = sv.parse_date(request.form.get("first_charge")) or start
+            t = Tenancy(unit_id=u.id, tenancy_type=request.form.get("type") or "ast", start_date=start, rent_amount=rent, rent_every=request.form.get("every", type=int) or 1,
+                        rent_period=request.form.get("period") or "month", rent_anchor=first, next_charge_date=first, auto_charge=True)
+            t.tenants = Contact.query.filter(Contact.id.in_(tenant_ids)).all()
+            db.session.add(t)
+            sv.audit("tenancy created", f"{u.name}, rent {rent}, from {start}")
+            db.session.commit()
+            flash("Tenancy created. The first rent charge will be raised on its due date.", "ok")
+            return redirect(url_for("main.tenancy", tid=t.id))
+        return redirect(url_for("main.tenancies"))
+    show = request.args.get("show", "current")
+    q = Tenancy.query if show == "all" else Tenancy.query.filter_by(status=show)
+    rows = sorted(q.all(), key=lambda t: (t.unit.site.name, t.unit.name))
+    pos, on = sv.positions(), sv.today()
+    return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip,
+                           units=Unit.query.filter_by(archived=False).order_by(Unit.name).all(), contacts=Contact.query.filter_by(archived=False).order_by(Contact.display_name).all())
+
+
+@bp.get("/tenancies/<int:tid>")
+def tenancy(tid):
+    t = db.get_or_404(Tenancy, tid)
+    on = sv.today()
+    p = sv.positions(on).get(t.id)
+    return render_template("tenancy.html", t=t, entries=list(reversed(sv.statement(t))), p=p, chip=_status_chip(p, on), accounts=BankAccount.query.order_by(BankAccount.name).all(), on=on,
+                           printable=request.args.get("print") == "1")
+
+
+@bp.post("/tenancies/<int:tid>/payment")
+def tenancy_payment(tid):
+    t = db.get_or_404(Tenancy, tid)
+    amount, date = _amount("amount"), sv.parse_date(request.form.get("date"))
+    if not amount or amount <= 0 or not date:
+        flash("Enter an amount and a date.", "bad")
+    else:
+        acc = db.session.get(BankAccount, request.form.get("account_id", type=int) or 0)
+        _, left = sv.record_payment(t, amount, date, request.form.get("reference", ""), acc, "manual")
+        db.session.commit()
+        flash(f"Payment of £{amount:,.2f} recorded." + (f" £{left:,.2f} is held as credit." if left > 0 else ""), "ok")
+    return redirect(url_for("main.tenancy", tid=t.id))
+
+
+@bp.post("/tenancies/<int:tid>/charge")
+def tenancy_charge(tid):
+    t = db.get_or_404(Tenancy, tid)
+    amount, date = _amount("amount"), sv.parse_date(request.form.get("date"))
+    if not amount or amount <= 0 or not date:
+        flash("Enter an amount and a date.", "bad")
+    else:
+        db.session.add(Charge(tenancy_id=t.id, contact_id=t.tenants[0].id if t.tenants else None, number=sv.next_charge_number(), date=date, kind=request.form.get("kind") or "other",
+                              description=request.form.get("description", "").strip()[:300] or "Charge", amount=amount))
+        sv.audit("charge added", f"{amount} on {date} for tenancy {t.id} ({t.unit.name})")
+        db.session.commit()
+        flash("Charge added.", "ok")
+    return redirect(url_for("main.tenancy", tid=t.id))
+
+
+@bp.post("/tenancies/<int:tid>/update")
+def tenancy_update(tid):
+    t = db.get_or_404(Tenancy, tid)
+    action = request.form.get("action")
+    if action == "end":
+        end = sv.parse_date(request.form.get("end_date"))
+        if not end:
+            flash("Enter the end date.", "bad")
+        else:
+            t.status, t.end_date, t.auto_charge = "ended", end, False
+            sv.audit("tenancy ended", f"{t.unit.name} on {end}")
+            flash("Tenancy ended. No further rent will be charged.", "ok")
+    elif action == "rent":
+        rent = _amount("rent")
+        if not rent or rent <= 0:
+            flash("Enter the new rent.", "bad")
+        else:
+            sv.audit("rent changed", f"{t.unit.name}: {t.rent_amount} to {rent}")
+            t.rent_amount = rent
+            flash("Rent updated for future charges.", "ok")
+    elif action == "checks":
+        t.deposit_protected, t.right_to_rent_checked, t.agreement_signed = (bool(request.form.get(k)) for k in ("deposit_protected", "right_to_rent_checked", "agreement_signed"))
+        t.deposit_amount = _amount("deposit_amount") or None
+        t.auto_charge = bool(request.form.get("auto_charge")) and t.status == "current"
+        t.notes = request.form.get("notes", "").strip() or None
+        sv.audit("tenancy checks updated", t.unit.name)
+        flash("Saved.", "ok")
+    db.session.commit()
+    return redirect(url_for("main.tenancy", tid=t.id))
+
+
+# ---------------------------------------------------------------- contacts
+
+@bp.route("/contacts", methods=["GET", "POST"])
+def contacts():
+    if request.method == "POST":
+        name = request.form.get("display_name", "").strip()
+        if not name:
+            flash("A contact needs a name.", "bad")
+        else:
+            c = Contact(display_name=name, email=request.form.get("email", "").strip() or None, phone=request.form.get("phone", "").strip() or None, tags=request.form.get("tags", "").strip() or "Tenant")
+            db.session.add(c)
+            sv.audit("contact added", name)
+            db.session.commit()
+            flash("Contact added.", "ok")
+        return redirect(url_for("main.contacts"))
+    q = request.args.get("q", "").strip()
+    query = Contact.query
+    if q:
+        like = f"%{q}%"
+        query = query.filter(Contact.display_name.ilike(like) | Contact.email.ilike(like) | Contact.phone.ilike(like))
+    return render_template("contacts.html", rows=query.order_by(Contact.display_name).all(), q=q)
+
+
+@bp.route("/contacts/<int:cid>", methods=["GET", "POST"])
+def contact(cid):
+    c = db.get_or_404(Contact, cid)
+    if request.method == "POST":
+        c.display_name = request.form.get("display_name", "").strip() or c.display_name
+        for f in ("email", "phone", "address", "tags", "notes", "company"):
+            setattr(c, f, request.form.get(f, "").strip() or None)
+        c.archived = bool(request.form.get("archived"))
+        sv.audit("contact updated", c.display_name)
+        db.session.commit()
+        flash("Saved.", "ok")
+        return redirect(url_for("main.contact", cid=c.id))
+    return render_template("contact.html", c=c)
+
+
+# ---------------------------------------------------------------- income
+
+@bp.get("/charges")
+def charges():
+    on, paid = sv.today(), sv.paid_by_charge()
+    show = request.args.get("show", "unpaid")
+    rows = []
+    for c in Charge.query.order_by(Charge.date.desc(), Charge.id.desc()).all():
+        due = sv.money(c.amount) - paid.get(c.id, sv.D0)
+        status = sv.charge_status(due, c.date, on)
+        if show == "all" or (show == "unpaid" and due > 0) or (show == "overdue" and status == "Overdue"):
+            rows.append((c, due, status))
+    if request.args.get("format") == "csv":
+        return _csv("charges.csv", ["Number", "Date", "Unit", "Tenant", "Description", "Amount", "Balance due", "Status"],
+                    [[c.number, c.date, c.tenancy.unit.name if c.tenancy else "", c.tenancy.tenant_names if c.tenancy else (c.contact.display_name if c.contact else ""), c.description, c.amount, due, st] for c, due, st in rows])
+    return render_template("charges.html", rows=rows[:1500], show=show, total=sum((r[1] for r in rows), sv.D0), count=len(rows))
+
+
+@bp.get("/payments")
+def payments():
+    rows = Payment.query.order_by(Payment.date.desc(), Payment.id.desc()).limit(1500).all()
+    return render_template("payments.html", rows=rows, total=Payment.query.count())
+
+
+@bp.get("/arrears")
+def arrears():
+    on = sv.today()
+    pack = sv.arrears_pack(on)
+    if request.args.get("format") == "csv":
+        return _csv("arrears.csv", ["Site", "Unit", "Tenant", "Email", "Phone", "Overdue", "Days overdue", "Oldest unpaid", "Last payment", "Suggested step"],
+                    [[r["tenancy"].unit.site.name, r["tenancy"].unit.name, r["tenancy"].tenant_names, "; ".join(c.email or "" for c in r["tenancy"].tenants),
+                      "; ".join(c.phone or "" for c in r["tenancy"].tenants), r["pos"]["overdue"], r["pos"]["days"], r["pos"]["oldest"], r["pos"]["last_date"], r["step"]] for r in pack])
+    return render_template("arrears.html", pack=pack, on=on, total=sum((r["pos"]["overdue"] for r in pack), sv.D0))
+
+
+# ---------------------------------------------------------------- bank
+
+@bp.route("/bank", methods=["GET", "POST"])
+def bank():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        if name:
+            db.session.add(BankAccount(name=name, bank=request.form.get("bank", "").strip() or None, last4=(request.form.get("last4", "").strip()[-4:] or None)))
+            sv.audit("bank account added", name)
+            db.session.commit()
+            flash("Account added.", "ok")
+        return redirect(url_for("main.bank"))
+    accounts = BankAccount.query.order_by(BankAccount.name).all()
+    waiting = {a.id: BankLine.query.filter_by(account_id=a.id, status="unmatched").filter(BankLine.amount > 0).count() for a in accounts}
+    received = dict(db.session.query(Payment.bank_account_id, db.func.sum(Payment.amount)).group_by(Payment.bank_account_id).all())
+    return render_template("bank.html", accounts=accounts, waiting=waiting, received=received)
+
+
+@bp.route("/bank/<int:aid>", methods=["GET", "POST"])
+def bank_account(aid):
+    a = db.get_or_404(BankAccount, aid)
+    if request.method == "POST":
+        f = request.files.get("statement")
+        if not f or not f.filename:
+            flash("Choose a CSV file exported from online banking.", "bad")
+        else:
+            try:
+                added, skipped = sv.import_bank_csv(a, f.read().decode("utf-8-sig", errors="replace"))
+                db.session.commit()
+                flash(f"{added} new line(s) added; {skipped} were already held.", "ok")
+            except ValueError as e:
+                db.session.rollback()
+                flash(str(e), "bad")
+        return redirect(url_for("main.bank_account", aid=a.id))
+    pos = sv.positions()
+    current = Tenancy.query.filter_by(status="current").all()
+    lines = BankLine.query.filter_by(account_id=a.id, status="unmatched").order_by(BankLine.date.desc()).limit(300).all()
+    money_in = [(ln, sv.suggest_matches(ln, current, pos)) for ln in lines if ln.amount > 0]
+    money_out = [ln for ln in lines if ln.amount < 0]
+    done = BankLine.query.filter(BankLine.account_id == a.id, BankLine.status != "unmatched").order_by(BankLine.date.desc()).limit(50).all()
+    return render_template("bank_account.html", a=a, money_in=money_in, money_out=money_out, done=done, tenancies=sorted(current, key=lambda t: t.unit.name))
+
+
+@bp.post("/bank/line/<int:lid>")
+def bank_line(lid):
+    ln = db.get_or_404(BankLine, lid)
+    if ln.status != "unmatched":
+        flash("That line has already been dealt with.", "bad")
+    elif request.form.get("action") == "ignore":
+        ln.status = "ignored"
+        sv.audit("bank line ignored", f"{ln.date} {ln.amount} {ln.description}")
+        flash("Line set aside.", "ok")
+    else:
+        t = db.session.get(Tenancy, request.form.get("tenancy_id", type=int) or 0)
+        if not t or ln.amount <= 0:
+            flash("Choose the tenancy this receipt belongs to.", "bad")
+        else:
+            pay, left = sv.record_payment(t, ln.amount, ln.date, ln.description, ln.account, "bank")
+            db.session.flush()
+            ln.status, ln.payment_id = "matched", pay.id
+            flash(f"Matched to {t.unit.name}." + (f" £{left:,.2f} is held as credit." if left > 0 else ""), "ok")
+    db.session.commit()
+    return redirect(url_for("main.bank_account", aid=ln.account_id))
+
+
+# ---------------------------------------------------------------- compliance
+
+@bp.route("/compliance", methods=["GET", "POST"])
+def compliance():
+    if request.method == "POST":
+        item = db.session.get(ComplianceItem, request.form.get("id", type=int) or 0) or ComplianceItem()
+        if request.form.get("action") == "archive" and item.id:
+            item.archived = True
+            sv.audit("compliance item archived", f"{item.category} {item.expiry_date}")
+        else:
+            category = request.form.get("category", "").strip()
+            if not category:
+                flash("Enter what the item is, for example Gas or EPC.", "bad")
+                return redirect(url_for("main.compliance"))
+            unit = db.session.get(Unit, request.form.get("unit_id", type=int) or 0)
+            site = db.session.get(Site, request.form.get("site_id", type=int) or 0)
+            item.kind, item.category, item.unit_id, item.site_id = request.form.get("kind") or "certificate", category, unit.id if unit else None, (unit.site_id if unit else (site.id if site else None))
+            item.expiry_date, item.supplier, item.reference = sv.parse_date(request.form.get("expiry")), request.form.get("supplier", "").strip() or None, request.form.get("reference", "").strip() or None
+            db.session.add(item)
+            sv.audit("compliance item saved", f"{category} expiring {item.expiry_date}")
+        db.session.commit()
+        flash("Saved.", "ok")
+        return redirect(url_for("main.compliance"))
+    on = sv.today()
+    items = ComplianceItem.query.filter_by(archived=False).order_by(ComplianceItem.expiry_date).all()
+
+    def rag(i):
+        if not i.expiry_date:
+            return ("none", "No expiry date")
+        n = (i.expiry_date - on).days
+        return ("bad", "Expired") if n < 0 else (("warn", f"{n} days left") if n <= 90 else ("ok", "In date"))
+    cats = ["Electrical", "EPC", "Gas"]
+    held = defaultdict(dict)
+    for i in items:
+        if i.unit_id and i.category in cats:
+            held[i.unit_id][i.category] = i
+    let_units = sorted([t.unit for t in Tenancy.query.filter_by(status="current")], key=lambda u: (u.site.name, u.name))
+    return render_template("compliance.html", items=items, rag=rag, cats=cats, held=held, let_units=let_units, units=Unit.query.order_by(Unit.name).all(), sites=Site.query.order_by(Site.name).all())
+
+
+# ---------------------------------------------------------------- reports
+
+@bp.get("/reports")
+def reports():
+    on = sv.today()
+    paid = sv.paid_by_charge()
+    buckets = ["Not yet due", "1 to 7 days", "8 to 30 days", "31 to 60 days", "61 to 90 days", "Over 90 days"]
+    aged = defaultdict(lambda: dict.fromkeys(buckets, sv.D0))
+    for c in Charge.query.filter(Charge.tenancy_id.isnot(None)):
+        due = sv.money(c.amount) - paid.get(c.id, sv.D0)
+        if due <= 0:
+            continue
+        n = (on - c.date).days
+        b = buckets[0] if n <= 0 else buckets[1] if n <= 7 else buckets[2] if n <= 30 else buckets[3] if n <= 60 else buckets[4] if n <= 90 else buckets[5]
+        aged[c.tenancy_id][b] += due
+    tmap = {t.id: t for t in Tenancy.query.all()}
+    aged_rows = sorted(((tmap[tid], b, sum(b.values(), sv.D0)) for tid, b in aged.items()), key=lambda r: -r[2])
+    roll = sorted(Tenancy.query.filter_by(status="current").all(), key=lambda t: (t.unit.site.name, t.unit.name))
+    roll_rows = [(t, _monthly(t) if t.rent_amount else sv.D0) for t in roll]
+    kind = request.args.get("format")
+    if kind == "aged":
+        return _csv("aged-receivables.csv", ["Site", "Unit", "Tenant"] + buckets + ["Total"], [[t.unit.site.name, t.unit.name, t.tenant_names] + [b[k] for k in buckets] + [tot] for t, b, tot in aged_rows])
+    if kind == "roll":
+        return _csv("rent-roll.csv", ["Site", "Unit", "Tenant", "Type", "Start", "Rent", "Every", "Period", "Monthly equivalent", "Next charge"],
+                    [[t.unit.site.name, t.unit.name, t.tenant_names, t.tenancy_type, t.start_date, t.rent_amount, t.rent_every, t.rent_period, m, t.next_charge_date] for t, m in roll_rows])
+    return render_template("reports.html", buckets=buckets, aged_rows=aged_rows, aged_total={k: sum((b[k] for _, b, _ in aged_rows), sv.D0) for k in buckets},
+                           grand=sum((r[2] for r in aged_rows), sv.D0), roll_rows=roll_rows, roll_total=sum((m for _, m in roll_rows), sv.D0), on=on)
+
+
+@bp.get("/documents")
+def documents():
+    q = request.args.get("q", "").strip()
+    query = Document.query
+    if q:
+        like = f"%{q}%"
+        query = query.filter(Document.name.ilike(like) | Document.folder.ilike(like))
+    return render_template("documents.html", rows=query.order_by(Document.folder, Document.name).limit(800).all(), q=q, total=Document.query.count())
+
+
+# ---------------------------------------------------------------- admin
+
+@bp.route("/settings", methods=["GET", "POST"])
+def settings():
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "import":
+            f = request.files.get("file")
+            if not f or not f.filename:
+                flash("Choose the import file.", "bad")
+            else:
+                try:
+                    payload = json.load(f.stream)
+                    if not isinstance(payload, dict) or payload.get("format") != "property-crm-import-1":
+                        raise ValueError("This is not a Property CRM import file. Use the file produced by tools/lv_to_import.py.")
+                    counts = sv.import_payload(payload)
+                    db.session.commit()
+                    flash("Import complete: " + ", ".join(f"{v} {k.lower()} records" for k, v in sorted(counts.items())), "ok")
+                except (ValueError, KeyError, TypeError) as e:
+                    db.session.rollback()
+                    flash(f"Import failed and nothing was changed: {e}", "bad")
+        elif action == "auto":
+            sv.set_setting("auto_charge", "on" if request.form.get("auto_charge") else "off")
+            sv.set_setting("email_signoff", request.form.get("email_signoff", "").strip()[:300] or "Lettings team")
+            sv.audit("settings changed", f"automatic rent charges {sv.get_setting('auto_charge')}")
+            db.session.commit()
+            flash("Saved.", "ok")
+        elif action == "raise":
+            made = sv.raise_due_charges()
+            db.session.commit()
+            flash(f"{len(made)} rent charge(s) raised.", "ok")
+        return redirect(url_for("main.settings"))
+    counts = {"Units": Unit.query.count(), "Tenancies": Tenancy.query.count(), "Contacts": Contact.query.count(), "Charges": Charge.query.count(), "Payments": Payment.query.count(),
+              "Compliance items": ComplianceItem.query.count(), "Documents indexed": Document.query.count()}
+    return render_template("settings.html", counts=counts, auto=sv.get_setting("auto_charge", "on") == "on", last_run=sv.get_setting("last_charge_run"), signoff=sv.get_setting("email_signoff", "Lettings team"),
+                           log=Audit.query.order_by(Audit.at.desc()).limit(100).all())

@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block body %}
+<h1>Tenancies</h1>
+<div class="tabs noprint">{% for k, l in [('current','Current'),('ended','Ended'),('all','All')] %}<a class="{{ 'on' if show == k }}" href="{{ url_for('main.tenancies', show=k) }}">{{ l }}</a>{% endfor %}</div>
+<div class="card noprint"><details><summary>Start a new tenancy</summary><form method="post" class="form">{{ csrf() }}
+  <div><label for="tu">Unit</label><select id="tu" name="unit_id" required><option value="">Choose</option>{% for u in units %}<option value="{{ u.id }}">{{ u.name }}</option>{% endfor %}</select></div>
+  <div><label for="tt">Tenant(s): hold Ctrl to choose more than one</label><select id="tt" name="tenant_ids" multiple required>{% for c in contacts %}<option value="{{ c.id }}">{{ c.display_name }}</option>{% endfor %}</select></div>
+  <div><label for="ty">Type</label><select id="ty" name="type">{% for k, l in [('ast','Assured shorthold'),('apt','Assured periodic'),('licence','Licence'),('commercial_lease','Commercial lease'),('non_assured','Non-assured')] %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></div>
+  <div><label for="ts">Start date</label><input id="ts" name="start" type="date" required></div>
+  <div><label for="tr">Rent (£)</label><input id="tr" name="rent" inputmode="decimal" required></div>
+  <div><label for="te">Every</label><input id="te" name="every" type="number" min="1" value="1"></div>
+  <div><label for="tp">Period</label><select id="tp" name="period"><option value="month">month</option><option value="week">week</option><option value="year">year</option></select></div>
+  <div><label for="tf">First rent due (blank = start date)</label><input id="tf" name="first_charge" type="date"></div><button>Create tenancy</button></form></details></div>
+<div class="card"><div class="scroll"><table><thead><tr><th>Site</th><th>Unit</th><th>Tenant</th><th>Type</th><th>Started</th><th class="n">Rent</th><th>Next charge</th><th class="n">Balance due</th><th>Status</th></tr></thead><tbody>
+{% for t in rows %}{% set p = pos.get(t.id) %}{% set c = chip(p, on) %}<tr><td>{{ t.unit.site.name }}</td><td><a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.unit.name }}</a></td><td>{{ t.tenant_names }}</td><td>{{ t.tenancy_type|ttype }}</td><td>{{ t.start_date|d }}</td>
+<td class="n">{{ t.rent_amount|gbp }}{% if t.rent_amount %} <span class="mut small">/ {{ t.rent_every if t.rent_every and t.rent_every > 1 else '' }} {{ t.rent_period }}</span>{% endif %}</td><td>{{ t.next_charge_date|d if t.status == 'current' else '' }}</td><td class="n">{{ p.out|gbp if p else '£0.00' }}</td>
+<td>{% if t.status == 'ended' and c[0] == 'ok' %}<span class="chip none">Ended</span>{% else %}<span class="chip {{ c[0] }}">{{ c[1] }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="9" class="mut">None.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

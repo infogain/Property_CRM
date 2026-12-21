@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block title %}Sign in · Property CRM{% endblock %}
+{% block body %}
+<div class="login">
+  <h1>Property CRM</h1><p class="sub">Sign in to continue.</p>
+  {% if no_users %}<div class="flash bad">No user has been set up. Set the ADMIN_EMAIL and ADMIN_PASSWORD environment variables (password of 12 characters or more) and restart the service.</div>{% else %}
+  <form method="post">{{ csrf() }}
+    <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required autofocus>
+    <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button>Sign in</button>
+  </form>{% endif %}
+</div>
+{% endblock %}

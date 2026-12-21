@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block body %}
+<h1>Settings</h1>
+<div class="grid2"><div>
+<div class="card"><h2>Import data</h2><p class="sub">Load the import file produced from your Landlord Vision export. Importing again updates existing records and does not duplicate them.</p>
+<form method="post" enctype="multipart/form-data" class="form">{{ csrf() }}<input type="hidden" name="action" value="import"><div><label for="f">Import file (.json)</label><input id="f" type="file" name="file" accept=".json,application/json" required></div><button>Import</button></form>
+<table class="gap"><tbody>{% for k, v in counts.items() %}<tr><td>{{ k }}</td><td class="n">{{ v }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="card"><h2>Rent charges</h2><p class="sub">When on, each tenancy's rent is charged automatically on its due date. Last run: {{ last_run or 'never' }}.</p>
+<form method="post">{{ csrf() }}<input type="hidden" name="action" value="auto"><p><label class="inline"><input type="checkbox" name="auto_charge" {{ 'checked' if auto }}> Raise rent charges automatically</label></p>
+<label for="so">Sign-off used on drafted arrears emails</label><textarea id="so" name="email_signoff" class="short">{{ signoff }}</textarea><p><button class="sec">Save</button></p></form>
+<form method="post">{{ csrf() }}<input type="hidden" name="action" value="raise"><button class="sec">Raise any charges due now</button></form></div></div>
+<div class="card"><h2>Activity log</h2><p class="sub">The latest 100 changes.</p><div class="scroll"><table><thead><tr><th>When (UTC)</th><th>Who</th><th>What</th></tr></thead><tbody>
+{% for a in log %}<tr><td class="small">{{ a.at.strftime('%d %b %Y %H:%M') }}</td><td class="small">{{ a.user_email }}</td><td>{{ a.action }}<div class="small mut">{{ a.detail or '' }}</div></td></tr>{% else %}<tr><td colspan="3" class="mut">Nothing yet.</td></tr>{% endfor %}</tbody></table></div></div></div>
+{% endblock %}

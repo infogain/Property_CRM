@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block body %}
+<h1>Charges</h1><p class="sub">{{ count }} charge(s), {{ total|gbp }} outstanding in this view.{% if count > 1500 %} Showing the newest 1,500; download the CSV for all.{% endif %}</p>
+<div class="tabs noprint">{% for k, l in [('unpaid','Unpaid'),('overdue','Overdue'),('all','All')] %}<a class="{{ 'on' if show == k }}" href="{{ url_for('main.charges', show=k) }}">{{ l }}</a>{% endfor %}<a href="{{ url_for('main.charges', show=show, format='csv') }}">Download CSV</a></div>
+<div class="card"><div class="scroll"><table><thead><tr><th>Number</th><th>Due</th><th>Unit</th><th>Tenant</th><th>Description</th><th class="n">Amount</th><th class="n">Balance due</th><th>Status</th></tr></thead><tbody>
+{% for c, due, st in rows %}<tr><td>{{ c.number or '' }}</td><td>{{ c.date|d }}</td><td>{% if c.tenancy %}<a href="{{ url_for('main.tenancy', tid=c.tenancy.id) }}">{{ c.tenancy.unit.name }}</a>{% endif %}</td><td>{{ c.tenancy.tenant_names if c.tenancy else (c.contact.display_name if c.contact else '') }}</td>
+<td>{{ c.description or '' }}</td><td class="n">{{ c.amount|gbp }}</td><td class="n">{{ due|gbp }}</td><td><span class="chip {{ {'Paid':'ok','Overdue':'bad','Due today':'info'}.get(st, 'none') }}">{{ st }}</span></td></tr>{% else %}<tr><td colspan="8" class="mut">None.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

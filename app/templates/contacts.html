@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+<h1>Contacts</h1>
+<div class="card noprint"><form method="get" class="row"><input name="q" value="{{ q }}" placeholder="Search name, email or phone" aria-label="Search contacts"><button class="sec">Search</button></form>
+<details><summary>Add a contact</summary><form method="post" class="form">{{ csrf() }}<div><label for="cn">Name</label><input id="cn" name="display_name" required></div><div><label for="ce">Email</label><input id="ce" name="email" type="email"></div>
+<div><label for="cp">Phone</label><input id="cp" name="phone"></div><div><label for="ct">Tag</label><select id="ct" name="tags"><option>Tenant</option><option>Supplier</option><option>Landlord</option><option>Other</option></select></div><button>Add contact</button></form></details></div>
+<div class="card"><div class="scroll"><table><thead><tr><th>Name</th><th>Tag</th><th>Email</th><th>Phone</th><th>Tenancies</th></tr></thead><tbody>
+{% for c in rows %}<tr><td><a href="{{ url_for('main.contact', cid=c.id) }}">{{ c.display_name }}</a>{% if c.archived %} <span class="chip none">Archived</span>{% endif %}</td><td>{{ c.tags or '' }}</td><td>{{ c.email or '' }}</td><td>{{ c.phone or '' }}</td>
+<td>{% for t in c.tenancies %}<a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.unit.name }}</a>{{ ' (ended)' if t.status == 'ended' }}{{ '; ' if not loop.last }}{% endfor %}</td></tr>{% else %}<tr><td colspan="5" class="mut">No contacts found.</td></tr>{% endfor %}</tbody></table></div></div>
+{% endblock %}

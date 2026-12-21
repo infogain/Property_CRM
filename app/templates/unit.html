@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ u.name }}</h1><p class="sub">{{ u.site.name }}{% if u.address %} · {{ u.address }}{% endif %}{% if u.postcode %} · {{ u.postcode }}{% endif %}</p>
+<div class="card"><h2>Tenancies</h2><table><thead><tr><th>Tenant</th><th>Type</th><th>Started</th><th>Ended</th><th class="n">Rent</th><th class="n">Balance due</th><th>Status</th></tr></thead><tbody>
+{% for t in u.tenancies %}{% set p = pos.get(t.id) %}<tr><td><a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.tenant_names }}</a></td><td>{{ t.tenancy_type|ttype }}</td><td>{{ t.start_date|d }}</td><td>{{ t.end_date|d }}</td><td class="n">{{ t.rent_amount|gbp }}</td><td class="n">{{ p.out|gbp if p else '£0.00' }}</td><td><span class="chip {{ 'ok' if t.status == 'current' else 'none' }}">{{ t.status|capitalize }}</span></td></tr>
+{% else %}<tr><td colspan="7" class="mut">No tenancies recorded.</td></tr>{% endfor %}</tbody></table></div>
+<div class="card"><h2>Certificates and insurance</h2><p class="sub">Items for this unit and for the whole site.</p><table><thead><tr><th>Item</th><th>Covers</th><th>Expiry</th><th>Supplier</th></tr></thead><tbody>
+{% for i in items if not i.archived %}<tr><td>{{ i.category }}</td><td>{{ 'This unit' if i.unit_id else 'Whole site' }}</td><td>{% if i.expiry_date %}<span class="chip {{ 'bad' if i.expiry_date < on else 'ok' }}">{{ i.expiry_date|d }}</span>{% endif %}</td><td>{{ i.supplier or '' }}</td></tr>
+{% else %}<tr><td colspan="4" class="mut">Nothing recorded.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+instance/
+*.db
+.env
+.pytest_cache/
+# Never commit real data: exports, import files, statements, documents
+data/
+*.json
+!package.json
+*.csv
+*.xlsx
+*.zip
+*.pdf
