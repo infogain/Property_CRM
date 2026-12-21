@@ -386,28 +386,86 @@ def test_jobs_from_asana_are_placed_and_keep_what_is_entered_here(app, client, m
               "assignee": {"name": "Pat"}, "memberships": [{"section": {"name": "Urgent"}}], "permalink_url": "https://app.asana.com/0/1/101"},
              {"gid": "102", "name": "Shower leak", "completed": True, "completed_at": "2026-12-14T09:00:00.000Z", "created_at": "2026-12-11T10:00:00.000Z", "memberships": [{"section": {"name": "Completed"}}]},
              {"gid": "103", "name": "auto-response", "completed": False, "created_at": "2026-12-10T10:00:00.000Z", "memberships": [{"section": {"name": "RULES"}}]}]
-    monkeypatch.setattr(asana, "fetch_tasks", lambda: tasks)
+    sent = []
+    monkeypatch.setattr(asana, "fetch_tasks", lambda: (tasks, True))
+    monkeypatch.setattr(asana, "sections", lambda: {"emergency": "s1", "urgent": "s2", "routine": "s3", "done": "s4"})
+
+    def send(method, path, data):
+        sent.append((method, path, data))
+        return {"gid": "201", "permalink_url": "https://app.asana.com/0/1/201"} if path.startswith("/tasks?") else {}
+    monkeypatch.setattr(asana, "_send", send)
     assert b"ASANA_TOKEN" in client.get("/maintenance").data  # not set up yet: the page says how
+    client.post("/maintenance", data={"title": "Held here only", "priority": "routine"})
+    assert sent == []  # with no link to Asana nothing is sent
     monkeypatch.setenv("ASANA_TOKEN", "x")
     monkeypatch.setenv("ASANA_PROJECT", "1")
     page = client.get("/maintenance?show=all").data.decode()  # opening the page refreshes from Asana
-    assert "Roof leak Flat 1 TH" in page and "Shower leak" in page and "auto-response" not in page and "Refresh from Asana" in page and "Not placed" in page
+    assert "Roof leak Flat 1 TH" in page and "Shower leak" in page and "auto-response" not in page and "Refresh from Asana" in page and "both ways" in page
     with app.app_context():
         j = Job.query.filter_by(source_key="101").one()
         assert (j.unit_id, j.priority, j.status, j.due, j.assignee) == (uid, "urgent", "open", dt.date(2026, 12, 18), "Pat")
-        assert Job.query.filter_by(source_key="102").one().completed == dt.date(2026, 12, 14) and Job.query.count() == 2
+        done = Job.query.filter_by(source_key="102").one()
+        assert done.completed == dt.date(2026, 12, 14) and done.priority == "routine" and Job.query.count() == 3
         jid = j.id
-    client.post("/maintenance", data={"id": jid, "title": "Changed here", "status": "done", "unit_id": uid, "contractor": "A Roofer", "cost": "250.00", "notes": "Tile replaced"})
-    tasks[0].update(name="Roof leak Flat 1 TH (revisit)", completed=True, completed_at="2026-12-20T09:00:00.000Z")
+    same = {"id": jid, "title": "Roof leak Flat 1 TH", "priority": "urgent", "due": "2026-12-18", "status": "open", "detail": "Water through ceiling", "unit_id": uid}
+    # 1. only what was changed here is sent, so a change made in Asana meanwhile is not overwritten; where, contractor, cost and notes go as a comment
+    client.post("/maintenance", data={**same, "contractor": "A Roofer", "cost": "250.00", "notes": "Tile replaced"})
+    assert sent == [("POST", "/tasks/101/stories", {"text": "Updated in GAIN. Contractor: A Roofer\nCost: £250.00\nNotes: Tile replaced"})]
+    sent.clear()
+    client.post("/maintenance", data={**same, "contractor": "A Roofer", "cost": "250.00", "notes": "Tile replaced"})
+    assert sent == []  # nothing changed, nothing sent
+    # 2. a new title, due date and priority go to the task and it moves section
+    client.post("/maintenance", data={**same, "title": "Roof leak Flat 1 TH, tiles", "due": "2026-12-23", "priority": "emergency", "contractor": "A Roofer", "cost": "250.00", "notes": "Tile replaced"})
+    assert sent == [("PUT", "/tasks/101", {"name": "Roof leak Flat 1 TH, tiles", "due_on": "2026-12-23"}), ("POST", "/sections/s1/addTask", {"task": "101"})]
+    sent.clear()
+    # 3. completing it here completes the task and moves it to the completed section; the completion date entered here is kept
+    client.post("/maintenance", data={**same, "title": "Roof leak Flat 1 TH, tiles", "due": "2026-12-23", "priority": "emergency", "status": "done", "completed": "2026-12-19", "contractor": "A Roofer", "cost": "250.00", "notes": "Tile replaced"})
+    assert sent == [("PUT", "/tasks/101", {"completed": True}), ("POST", "/sections/s4/addTask", {"task": "101"})]
+    sent.clear()
+    tasks[0].update(name="Roof leak Flat 1 TH, tiles", due_on="2026-12-23", completed=True, completed_at="2026-12-21T09:00:00.000Z", memberships=[{"section": {"name": "Completed"}}])
     client.post("/maintenance", data={"action": "sync"})
     with app.app_context():
         j = db.session.get(Job, jid)
-        assert (j.title, j.status, j.completed, j.contractor, j.notes, j.unit_id) == ("Roof leak Flat 1 TH (revisit)", "done", dt.date(2026, 12, 20), "A Roofer", "Tile replaced", uid)
-        assert sv.money(j.cost) == Decimal("250.00") and Job.query.count() == 2
+        assert (j.title, j.status, j.completed, j.priority, j.contractor, j.notes, j.unit_id) == ("Roof leak Flat 1 TH, tiles", "done", dt.date(2026, 12, 19), "emergency", "A Roofer", "Tile replaced", uid)
+        assert sv.money(j.cost) == Decimal("250.00")
+    # 4. a change made in Asana arrives here: reopened and renamed there
+    tasks[0].update(name="Roof leak Flat 1 TH (revisit)", completed=False, completed_at=None, memberships=[{"section": {"name": "Urgent"}}])
+    client.post("/maintenance", data={"action": "sync"})
+    with app.app_context():
+        j = db.session.get(Job, jid)
+        assert (j.title, j.status, j.completed, j.priority, j.contractor) == ("Roof leak Flat 1 TH (revisit)", "open", None, "urgent", "A Roofer")
+    # 5. a job added here is created in Asana and linked; the one added before Asana was connected is created on its next save
+    client.post("/maintenance", data={"title": "Gutter clear TH", "priority": "routine", "due": "2027-01-10", "detail": "Front and back"})
+    assert sent == [("POST", "/tasks?opt_fields=permalink_url", {"name": "Gutter clear TH", "notes": "Front and back", "projects": ["1"], "due_on": "2027-01-10"}), ("POST", "/sections/s3/addTask", {"task": "201"})]
+    with app.app_context():
+        g = Job.query.filter_by(title="Gutter clear TH").one()
+        assert (g.source_key, g.link, g.unit_id) == ("201", "https://app.asana.com/0/1/201", None)
+        gid_job = g.id
+    # 6. if Asana cannot be reached the shared fields are not changed here either, so the two never disagree
+    def down(method, path, data):
+        raise OSError("offline")
+    monkeypatch.setattr(asana, "_send", down)
+    r = client.post("/maintenance", data={"id": gid_job, "title": "Renamed while offline", "priority": "routine", "status": "done", "contractor": "B Gutters"}, follow_redirects=True)
+    assert b"Asana could not be reached, so the changes to the title" in r.data
+    with app.app_context():
+        g = db.session.get(Job, gid_job)
+        assert (g.title, g.status, g.contractor) == ("Gutter clear TH", "open", "B Gutters")
+    # 7. a task that has left the project is marked, not deleted, and can then be deleted here; a linked one cannot
+    client.post("/maintenance", data={"id": jid, "action": "delete"})
+    client.post("/maintenance", data={"action": "sync"})
+    with app.app_context():
+        assert db.session.get(Job, jid) is not None and db.session.get(Job, gid_job).gone is True and db.session.get(Job, jid).gone is False
+    assert "Not in Asana" in client.get("/maintenance?show=all").data.decode()
+    client.post("/maintenance", data={"id": gid_job, "action": "delete"})
+    with app.app_context():
+        assert db.session.get(Job, gid_job) is None
+    # 8. a failed refresh loses nothing, and writing can be switched off
     monkeypatch.setattr(asana, "fetch_tasks", lambda: (_ for _ in ()).throw(OSError("offline")))
     assert b"Asana could not be reached" in client.post("/maintenance", data={"action": "sync"}, follow_redirects=True).data
     with app.app_context():
-        assert Job.query.count() == 2  # a failed refresh loses nothing
+        assert Job.query.filter(Job.source_key.isnot(None)).count() == 2
+    monkeypatch.setenv("ASANA_READ_ONLY", "1")
+    assert b"Writing back to Asana is switched off" in client.get(f"/maintenance?show=all&edit={jid}").data
     assert app.test_client().post("/tasks/sync-jobs").status_code == 403
 
 

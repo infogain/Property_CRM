@@ -557,33 +557,65 @@ def maintenance():
                 _sync_jobs()
             return redirect(url_for("main.maintenance"))
         job = db.session.get(Job, request.form.get("id", type=int) or 0)
-        if action == "delete" and job and not job.source_key:
+        if action == "delete" and job and (not job.source_key or job.gone):  # a job still linked to an Asana task is removed in Asana, not here
             sv.audit("repair job deleted", job.title)
             db.session.delete(job)
             db.session.commit()
             flash("Job deleted.", "ok")
             return redirect(url_for("main.maintenance"))
         job = job or Job(reported=sv.today())
+        linked, write = bool(job.source_key), asana.can_write()
+        live = linked and write and not job.gone  # a job whose changes go to its Asana task
         unit = db.session.get(Unit, request.form.get("unit_id", type=int) or 0)
         site = unit.site if unit else db.session.get(Site, request.form.get("site_id", type=int) or 0)
+        was = {"Where": (job.unit.name if job.unit else (job.site.name if job.site else "")), "Contractor": job.contractor or "", "Cost": f"£{sv.money(job.cost):,.2f}" if job.cost is not None else "", "Notes": job.notes or ""}
         job.unit_id, job.site_id = unit.id if unit else None, site.id if site else None
-        job.contractor, job.notes = request.form.get("contractor", "").strip()[:200] or None, request.form.get("notes", "").strip() or None
+        job.contractor, job.notes = request.form.get("contractor", "").strip()[:200] or None, request.form.get("notes", "").replace("\r\n", "\n").strip() or None
         job.cost = _amount("cost") or None
-        if not job.source_key:  # a job that came from Asana keeps the title, priority, dates and status Asana gives it
+        now = {"Where": (unit.name if unit else (site.name if site else "")), "Contractor": job.contractor or "", "Cost": f"£{sv.money(job.cost):,.2f}" if job.cost is not None else "", "Notes": job.notes or ""}
+        ok = True
+        if not linked or live:  # without a way to write to Asana, a linked job keeps what Asana gave it
             title = request.form.get("title", "").strip()[:300]
             if not title:
                 flash("Enter what the job is.", "bad")
                 return redirect(url_for("main.maintenance"))
-            job.title, job.detail = title, request.form.get("detail", "").strip() or None
-            job.priority = request.form.get("priority") if request.form.get("priority") in sv.JOB_PRIORITIES else "routine"
-            job.reported, job.due = sv.parse_date(request.form.get("reported")) or job.reported or sv.today(), sv.parse_date(request.form.get("due"))
-            job.assignee = request.form.get("assignee", "").strip()[:100] or None
-            job.status = "done" if request.form.get("status") == "done" else "open"
-            job.completed = (sv.parse_date(request.form.get("completed")) or job.completed or sv.today()) if job.status == "done" else None
+            new = {"title": title, "priority": request.form.get("priority") if request.form.get("priority") in sv.JOB_PRIORITIES else (job.priority or "routine"),
+                   "due": sv.parse_date(request.form.get("due")), "status": "done" if request.form.get("status") == "done" else "open"}
+            if "detail" in request.form:
+                new["detail"] = request.form.get("detail", "").replace("\r\n", "\n").strip()[:sv.DETAIL_MAX] or None
+            same = lambda k: (getattr(job, k) or "").replace("\r\n", "\n").strip() == (new[k] or "") if k == "detail" else getattr(job, k) == new[k]
+            changes = {k: v for k, v in new.items() if job.id is None or not same(k)}
+            done = new["status"] == "done"
+            if write and not job.gone:
+                try:
+                    if linked:
+                        asana.push_changes(job.source_key, changes, new["priority"], done)
+                    else:
+                        job.source_key, job.link = asana.push_new(new["title"], new.get("detail", job.detail), new["priority"], new["due"], done)
+                        linked = True
+                except Exception as e:  # noqa: BLE001
+                    ok = False
+                    flash(("Asana could not be reached, so the changes to the title, priority, dates and status were not saved. " if linked else
+                           "Asana could not be reached, so the job is held here only. Save it again later to create it in Asana. ") + str(e), "bad")
+            if ok or not linked:
+                for k, v in new.items():
+                    setattr(job, k, v)
+                job.completed = (sv.parse_date(request.form.get("completed")) or job.completed or sv.today()) if done else None
+            if not linked:
+                job.reported = sv.parse_date(request.form.get("reported")) or job.reported or sv.today()
+                job.assignee = request.form.get("assignee", "").strip()[:100] or None
+        if linked and write and not job.gone:
+            moved = [f"{k}: {now[k] or 'cleared'}" for k in now if now[k] != was[k]]
+            if moved:
+                try:
+                    asana.comment(job.source_key, "Updated in GAIN. " + "\n".join(moved))
+                except Exception:  # noqa: BLE001
+                    flash("Saved here, but the note of it could not be added to the Asana task.", "bad")
         db.session.add(job)
         sv.audit("repair job saved", job.title)
         db.session.commit()
-        flash("Saved.", "ok")
+        if ok:
+            flash("Saved, and Asana updated." if linked and write and not job.gone else "Saved.", "ok")
         return redirect(url_for("main.maintenance", show=request.form.get("show") or None))
     on = sv.today()
     last = sv.get_setting("last_job_sync")
@@ -605,7 +637,7 @@ def maintenance():
                     [[sv.JOB_PRIORITIES.get(j.priority, ""), "Completed" if j.status == "done" else "Open", j.site.name if j.site else "", j.unit.name if j.unit else "", j.title, j.reported or "", j.due or "",
                       j.completed or "", j.assignee or "", j.contractor or "", j.cost if j.cost is not None else "", j.link or ""] for j in rows])
     return render_template("maintenance.html", rows=rows, counts=counts, show=show, site_id=site_id, on=on, sites=Site.query.order_by(Site.name).all(), units=sorted(Unit.query.filter_by(archived=False).all(), key=nat),
-                           editing=db.session.get(Job, request.args.get("edit", type=int) or 0), asana_ready=asana.ready(), last_sync=last, year=year,
+                           editing=db.session.get(Job, request.args.get("edit", type=int) or 0), asana_ready=asana.ready(), asana_write=asana.can_write(), last_sync=last, year=year, detail_max=sv.DETAIL_MAX,
                            from_asana=any(j.source_key for j in every))
 
 

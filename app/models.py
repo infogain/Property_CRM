@@ -201,7 +201,7 @@ class ComplianceItem(db.Model):
 
 
 class Job(db.Model):
-    """A repair or maintenance job. Jobs can be added here or brought in from an Asana project, which then stays in charge of their title, priority, dates and status."""
+    """A repair or maintenance job. A job can be linked to a task in an Asana project; the two are then kept in step in both directions."""
     id = db.Column(db.Integer, primary_key=True)
     source_key = db.Column(db.String(60), unique=True)  # the Asana task id when the job came from Asana
     title = db.Column(db.String(300), nullable=False)
@@ -218,6 +218,7 @@ class Job(db.Model):
     cost = db.Column(Money)
     link = db.Column(db.String(900))  # where the job is tracked outside this app, for example its Asana task
     notes = db.Column(db.Text)
+    gone = db.Column(db.Boolean, default=False)  # the linked Asana task is no longer in the project
     site = db.relationship("Site")
     unit = db.relationship("Unit")
 

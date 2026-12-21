@@ -18,6 +18,7 @@ TENANCY_TYPES = {"ast": "Assured shorthold", "apt": "Assured periodic", "assured
 JOB_PRIORITIES = {"emergency": "Emergency", "urgent": "Urgent", "routine": "Remedial repair"}
 JOB_SKIP_SECTIONS = {"rules"}  # sections of the Asana project that hold notes, not jobs
 UNIT_WORDS = r"(?:flat|apartment|apt|unit|suite)"
+DETAIL_MAX = 6000  # the most of a job's detail that is held
 
 
 def money(v):
@@ -423,7 +424,7 @@ def match_place(text):
 def import_jobs(p, source="file"):
     """Add or update repair jobs from a 'gain-maintenance-1' file or from Asana. Jobs are matched on their key, so loading again is safe.
 
-    The source stays in charge of title, detail, priority, dates, status and who it is with. Where, contractor, cost and notes belong to this app and are never overwritten."""
+    The file or Asana supplies title, detail, priority, dates, status and who it is with. Where, contractor, cost and notes belong to this app and are never overwritten."""
     if p.get("format") != "gain-maintenance-1":
         raise ValueError("This is not a maintenance file.")
     for s in p.get("sites", []):
@@ -443,11 +444,12 @@ def import_jobs(p, source="file"):
             added += 1
         else:
             updated += 1
-        job.title, job.detail = title, (j.get("detail") or "")[:6000] or None
-        job.priority = j.get("priority") if j.get("priority") in JOB_PRIORITIES else "routine"
+        job.title, job.detail = title, (j.get("detail") or "")[:DETAIL_MAX] or None
+        job.priority = j["priority"] if j.get("priority") in JOB_PRIORITIES else (job.priority or "routine")  # no priority given: keep the one held
         job.status = "done" if j.get("status") == "done" else "open"
-        job.reported, job.due, job.completed = parse_date(j.get("reported")), parse_date(j.get("due")), parse_date(j.get("completed")) if job.status == "done" else None
-        job.assignee, job.link = (j.get("assignee") or "")[:100] or None, clean_link(j.get("link"))
+        job.reported, job.due = parse_date(j.get("reported")), parse_date(j.get("due"))
+        job.completed = (job.completed or parse_date(j.get("completed"))) if job.status == "done" else None  # a completion date entered here is kept
+        job.assignee, job.link = (j.get("assignee") or "")[:100] or job.assignee, clean_link(j.get("link")) or job.link
         if not job.site_id and not job.unit_id:  # only place a job that nobody has placed by hand
             unit = Unit.query.filter_by(lv_id=j["unit"]).first() if j.get("unit") else None
             site = unit.site if unit else (Site.query.filter_by(name=j["site"]).first() if j.get("site") else None)

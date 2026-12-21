@@ -73,3 +73,4 @@ details.flat{margin-top:0}.form.tight{gap:8px;margin-top:6px}.form.tight input,.
 .form.tight input.note-in{max-width:none;width:270px}
 td.noprint .row{flex-wrap:nowrap;gap:8px}
 pre.detail{white-space:pre-wrap;font:inherit;font-size:13px;color:var(--mut);background:#f6f8fa;border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:260px;overflow:auto;margin:8px 0}
+textarea.mid{min-height:140px}
