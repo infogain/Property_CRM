@@ -199,6 +199,10 @@ def test_short_lets_sit_outside_the_let_count_and_take_pooled_income(app, client
         sid, aid, air_id = site.id, BankAccount.query.one().id, air.id
     page = client.get("/").data.decode()
     assert "1 of 1" in page and "1 short let" in page
+    with app.app_context():
+        db.session.add(Unit(site_id=sid, name="Shop, Test House", category="commercial"))
+        db.session.commit()
+    assert "1 of 2" in client.get("/").data.decode()  # a vacant commercial unit counts in the let figure
     client.post("/short-lets", data={"site_id": sid, "amount": "1,250.50", "date": "2026-12-01", "source": "Airbnb"})
     csv_text = "Date,Description,Amount\n05/12/2026,AIRBNB PAYMENTS UK,840.00\n"
     client.post(f"/bank/{aid}", data={"statement": (io.BytesIO(csv_text.encode()), "s.csv")}, content_type="multipart/form-data")
@@ -211,7 +215,7 @@ def test_short_lets_sit_outside_the_let_count_and_take_pooled_income(app, client
         assert g["all"] == Decimal("2090.50") and len(g["units"]) == 1 and BankLine.query.one().status == "matched" and Payment.query.count() == 0
     assert client.get("/short-lets").status_code == 200
     client.post(f"/units/{air_id}", data={"name": "Flat 2, Test House", "site": "Test House", "category": "long_let"})
-    assert "1 of 2" in client.get("/").data.decode()
+    assert "1 of 3" in client.get("/").data.decode()
 
 
 def test_an_older_database_gains_the_new_columns(tmp_path):

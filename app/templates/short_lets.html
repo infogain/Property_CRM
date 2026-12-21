@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<h1>Short lets</h1><p class="sub">Units let by the night, for example through Airbnb. They are left out of the long-let count, and income is recorded against the group as a whole, not against a tenancy.</p>
+<h1>Short lets</h1><p class="sub">Units let by the night, for example through Airbnb. They are left out of the let count, and income is recorded against the group as a whole, not against a tenancy.</p>
 {% for g in groups %}<div class="card"><div class="row"><h2>{{ g.site.name }}</h2><span class="chip info">{{ g.units|length }} unit{{ 's' if g.units|length != 1 }}</span></div>
 <p class="sub">{% for u in g.units %}<a href="{{ url_for('main.unit', uid=u.id) }}">{{ u.name }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>
 <div class="kpis"><div class="kpi"><div class="l">Income, last 30 days</div><div class="v">{{ g.last30|gbp }}</div></div><div class="kpi"><div class="l">Income this year</div><div class="v">{{ g.year|gbp }}</div></div>

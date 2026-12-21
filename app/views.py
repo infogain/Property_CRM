@@ -104,18 +104,16 @@ def dashboard():
     current = Tenancy.query.filter_by(status="current").all()
     units = Unit.query.filter_by(archived=False).all()
     let_ids = {t.unit_id for t in current}
-    by_site = defaultdict(lambda: {"units": 0, "let": 0, "short": 0, "comm": 0, "comm_let": 0, "out": sv.D0, "overdue": sv.D0, "roll": sv.D0})
+    by_site = defaultdict(lambda: {"units": 0, "let": 0, "short": 0, "comm": 0, "out": sv.D0, "overdue": sv.D0, "roll": sv.D0})
     for u in units:
         s = by_site[u.site.name]
         cat = u.category or "long_let"
-        if cat == "long_let":
+        if cat in ("long_let", "commercial"):  # commercial lets count towards the let figure; short lets and units not for letting do not
             s["units"] += 1
             s["let"] += 1 if u.id in let_ids else 0
+            s["comm"] += 1 if cat == "commercial" else 0
         elif cat == "short_let":
             s["short"] += 1
-        elif cat == "commercial":
-            s["comm"] += 1
-            s["comm_let"] += 1 if u.id in let_ids else 0
     for t in Tenancy.query.all():
         p = pos.get(t.id)
         s = by_site[t.unit.site.name]
@@ -128,7 +126,7 @@ def dashboard():
     soon = on + dt.timedelta(days=90)
     expiring = ComplianceItem.query.filter(ComplianceItem.archived.is_(False), ComplianceItem.expiry_date.isnot(None), ComplianceItem.expiry_date <= soon).order_by(ComplianceItem.expiry_date).all()
     tot = lambda k: sum((s[k] for _, s in rows), sv.D0 if k in ("out", "overdue", "roll") else 0)
-    totals = {"units": tot("units"), "let": tot("let"), "short": tot("short"), "comm": tot("comm"), "comm_let": tot("comm_let"), "out": sum((p["out"] for p in pos.values()), sv.D0),
+    totals = {"units": tot("units"), "let": tot("let"), "short": tot("short"), "comm": tot("comm"), "out": sum((p["out"] for p in pos.values()), sv.D0),
               "overdue": sum((p["overdue"] for p in pos.values()), sv.D0), "roll": tot("roll"),
               "bank": BankLine.query.filter(BankLine.status == "unmatched", BankLine.amount > 0).count(), "tenancies": len(current)}
     worst = sorted([(t, pos[t.id]) for t in Tenancy.query.all() if pos.get(t.id) and pos[t.id]["overdue"] > 0], key=lambda r: -r[1]["days"])[:8]

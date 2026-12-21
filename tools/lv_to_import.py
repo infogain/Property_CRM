@@ -4,8 +4,8 @@
 
 The output contains tenants' personal data. Keep it out of the repository (the .gitignore blocks *.json) and
 load it through Settings > Import data in the running app. The --sites file may be a list of [text, site name] pairs, or
-an object {"sites": [...], "short_let_units": [unit ids], "not_let_units": [unit ids]} to mark units let by the night
-or not for letting. A unit with a current commercial lease is marked commercial automatically. --site keeps only units whose address contains the text.
+an object {"sites": [...], "short_let_units": [unit ids], "not_let_units": [unit ids], "ended_tenancies": {"tenancy id": "end date"}}
+to mark units let by the night or not for letting, and tenancies that have ended since the export. A unit with a current commercial lease is marked commercial automatically. --site keeps only units whose address contains the text.
 --drop-tenancy leaves out a tenancy (by its Landlord Vision id) that should not be carried across; repeat it for several.
 --drop-site leaves out every unit whose address contains the text, with its tenancies, ledger, certificates and documents.
 """
@@ -25,7 +25,7 @@ def site_of(addr):
     return re.sub(r"^(Flat|Apartment|Apt|Room|Unit|Office|Suite|Shop|Block)\s*\w*\s*,?\s*", "", addr or "", flags=re.I).strip() or "Unassigned"
 
 
-def convert(d, only=None, drop=(), drop_sites=(), short_let=(), not_let=()):
+def convert(d, only=None, drop=(), drop_sites=(), short_let=(), not_let=(), ended=None):
     D = d["data"]["1"]; L = D["lists"]; S = D["sub"]
     dropped_text = lambda a: any(x.lower() in (a or "").lower() for x in drop_sites)
     keep = lambda a: (only is None or only.lower() in (a or "").lower()) and not dropped_text(a)
@@ -64,6 +64,9 @@ def convert(d, only=None, drop=(), drop_sites=(), short_let=(), not_let=()):
                           "next_charge": min((r["next_date"] for r in sc if r["next_date"]), default=None), "tenants": [x["contact"]["id"] for x in t["tenants"]],
                           "deposit_protected": ci.get("deposit_protected"), "right_to_rent": ci.get("right_to_rent"), "agreement_signed": ci.get("tenancy_agreement_signed")})
         tids.add(t["id"]); cids.update(x["contact"]["id"] for x in t["tenants"])
+    for t in tenancies:  # tenancies known to have ended since the export
+        if str(t["id"]) in (ended or {}) and t["status"] == "current":
+            t.update(status="ended", end=ended[str(t["id"])], next_charge=None)
     out["tenancies"] = tenancies
     charges, chids = [], set()
     for i in L["invoices?type=income"]:
@@ -141,6 +144,6 @@ if __name__ == "__main__":
     if isinstance(cfg, list):
         cfg = {"sites": cfg}
     SITES.extend(tuple(x) for x in cfg.get("sites", []))
-    result = convert(json.load(open(a.source, encoding="utf-8")), a.site, set(a.drop_tenancy), tuple(a.drop_site), set(cfg.get("short_let_units", [])), set(cfg.get("not_let_units", [])))
+    result = convert(json.load(open(a.source, encoding="utf-8")), a.site, set(a.drop_tenancy), tuple(a.drop_site), set(cfg.get("short_let_units", [])), set(cfg.get("not_let_units", [])), cfg.get("ended_tenancies", {}))
     json.dump(result, open(a.dest, "w", encoding="utf-8"))
     print({k: len(v) for k, v in result.items() if isinstance(v, list)})

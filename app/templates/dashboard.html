@@ -2,15 +2,15 @@
 <h1>Dashboard</h1><p class="sub">Position as at {{ on|d }}.</p>
 {% if empty %}<div class="note">No data yet. Go to <a href="{{ url_for('main.settings') }}">Settings</a> to load your import file, or add units and tenancies by hand.</div>{% endif %}
 <div class="kpis">
-  <div class="kpi"><div class="l">Long lets</div><div class="v">{{ totals.let }} of {{ totals.units }}</div><div class="s">{{ totals.tenancies }} current tenancies{% if totals.short %} · {{ totals.short }} short lets{% endif %}{% if totals.comm %} · {{ totals.comm }} commercial{% endif %}</div></div>
+  <div class="kpi"><div class="l">Units let</div><div class="v">{{ totals.let }} of {{ totals.units }}</div><div class="s">{{ totals.tenancies }} current tenancies{% if totals.short %} · {{ totals.short }} short lets{% endif %}{% if totals.comm %} · includes {{ totals.comm }} commercial{% endif %}</div></div>
   <div class="kpi"><div class="l">Monthly rent roll</div><div class="v">{{ totals.roll|gbp }}</div><div class="s">Monthly equivalent</div></div>
   <div class="kpi"><div class="l">Outstanding</div><div class="v">{{ totals.out|gbp }}</div><div class="s">All unpaid charges</div></div>
   <div class="kpi"><div class="l">Of which overdue</div><div class="v {{ 'red' if totals.overdue > 0 }}">{{ totals.overdue|gbp }}</div><div class="s"><a href="{{ url_for('main.arrears') }}">Open arrears pack</a></div></div>
   <div class="kpi"><div class="l">Bank receipts to match</div><div class="v">{{ totals.bank }}</div><div class="s"><a href="{{ url_for('main.bank') }}">Open bank</a></div></div>
 </div>
 <div class="grid2">
-<div class="card"><h2>By site</h2><div class="scroll"><table><thead><tr><th>Site</th><th class="n">Long lets</th><th>Also</th><th class="n">Rent roll</th><th class="n">Outstanding</th><th class="n">Overdue</th></tr></thead><tbody>
-{% for name, s in by_site %}<tr><td>{{ name }}</td><td class="n">{{ s.let ~ ' of ' ~ s.units if s.units else '' }}</td><td class="small mut">{% if s.short %}{{ s.short }} short let{{ 's' if s.short != 1 }}{% endif %}{{ ', ' if s.short and s.comm }}{% if s.comm %}{{ s.comm_let }} of {{ s.comm }} commercial{% endif %}</td><td class="n">{{ s.roll|gbp }}</td><td class="n">{{ s.out|gbp }}</td><td class="n">{{ s.overdue|gbp }}</td></tr>{% endfor %}
+<div class="card"><h2>By site</h2><div class="scroll"><table><thead><tr><th>Site</th><th class="n">Let</th><th>Also</th><th class="n">Rent roll</th><th class="n">Outstanding</th><th class="n">Overdue</th></tr></thead><tbody>
+{% for name, s in by_site %}<tr><td>{{ name }}</td><td class="n">{{ s.let ~ ' of ' ~ s.units if s.units else '' }}</td><td class="small mut">{% if s.short %}{{ s.short }} short let{{ 's' if s.short != 1 }}{% endif %}</td><td class="n">{{ s.roll|gbp }}</td><td class="n">{{ s.out|gbp }}</td><td class="n">{{ s.overdue|gbp }}</td></tr>{% endfor %}
 <tr class="tot"><td>Total</td><td class="n">{{ totals.let }} of {{ totals.units }}</td><td></td><td class="n">{{ totals.roll|gbp }}</td><td class="n">{{ totals.out|gbp }}</td><td class="n">{{ totals.overdue|gbp }}</td></tr></tbody></table></div></div>
 <div><div class="card"><h2>Longest overdue</h2><table><thead><tr><th>Unit</th><th>Tenant</th><th class="n">Overdue</th><th class="n">Days</th></tr></thead><tbody>
 {% for t, p in worst %}<tr><td><a href="{{ url_for('main.tenancy', tid=t.id) }}">{{ t.unit.name }}</a></td><td>{{ t.tenant_names }}</td><td class="n">{{ p.overdue|gbp }}</td><td class="n">{{ p.days }}</td></tr>{% else %}<tr><td colspan="4" class="mut">Nothing overdue.</td></tr>{% endfor %}</tbody></table></div>
