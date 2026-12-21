@@ -19,6 +19,12 @@
     <div><label for="ca">Amount (£)</label><input id="ca" name="amount" inputmode="decimal" required></div><div><label for="cd">Due date</label><input id="cd" name="date" type="date" value="{{ on.isoformat() }}" required></div>
     <div><label for="ck">Kind</label><select id="ck" name="kind"><option value="rent">Rent</option><option value="deposit">Deposit</option><option value="other">Other</option></select></div>
     <div><label for="cx">Description</label><input id="cx" name="description"></div><button class="sec">Add charge</button></form></details>
+  <details {{ 'open' if t.notice_served }}><summary>Notice served{% if t.notice_served %}: {{ t.notice_served|d }}, expires {{ t.notice_expires|d }}{% endif %}</summary>
+    <form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}" class="form">{{ csrf() }}<input type="hidden" name="action" value="notice">
+    <div><label for="ns">Date served</label><input id="ns" name="served" type="date" value="{{ t.notice_served.isoformat() if t.notice_served }}"></div>
+    <div><label for="ne">Date notice expires</label><input id="ne" name="expires" type="date" value="{{ t.notice_expires.isoformat() if t.notice_expires }}"></div>
+    <div><label for="nd">Notice and grounds</label><input id="nd" name="detail" maxlength="200" placeholder="For example Form 3A, rent arrears" value="{{ t.notice_detail or '' }}"></div>
+    <button class="sec">Save notice</button>{% if t.notice_served %}<button class="sec" name="clear" value="1">Remove notice</button>{% endif %}</form></details>
   <details><summary>Checks, deposit and notes</summary><form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}">{{ csrf() }}<input type="hidden" name="action" value="checks">
     <p><label class="inline"><input type="checkbox" name="agreement_signed" {{ 'checked' if t.agreement_signed }}> Agreement signed</label><label class="inline"><input type="checkbox" name="deposit_protected" {{ 'checked' if t.deposit_protected }}> Deposit protected</label>
     <label class="inline"><input type="checkbox" name="right_to_rent_checked" {{ 'checked' if t.right_to_rent_checked }}> Right to rent checked</label><label class="inline"><input type="checkbox" name="auto_charge" {{ 'checked' if t.auto_charge }}> Raise rent automatically</label></p>

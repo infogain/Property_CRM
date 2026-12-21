@@ -215,8 +215,10 @@ def tenancies():
     found = [t for t in Tenancy.query.all() if hit(t)] if words else Tenancy.query.all()
     pos, on = sv.positions(), sv.today()
     owes = lambda t: bool(pos.get(t.id)) and pos[t.id]["out"] > 0
-    counts = {"current": sum(t.status == "current" for t in found), "owing": sum(owes(t) for t in found), "ended": sum(t.status == "ended" for t in found), "all": len(found)}
-    rows = sorted([t for t in found if show == "all" or (owes(t) if show == "owing" else t.status == show)], key=lambda t: (t.unit.site.name, t.unit.name))
+    counts = {"current": sum(t.status == "current" for t in found), "owing": sum(owes(t) for t in found), "notice": sum(bool(t.notice_served) for t in found),
+              "ended": sum(t.status == "ended" for t in found), "all": len(found)}
+    pick = {"all": lambda t: True, "owing": owes, "notice": lambda t: bool(t.notice_served)}.get(show, lambda t: t.status == show)
+    rows = sorted([t for t in found if pick(t)], key=lambda t: (t.notice_expires, t.unit.name) if show == "notice" else (t.unit.site.name, t.unit.name))
     return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip, find=find, counts=counts,
                            units=Unit.query.filter_by(archived=False).order_by(Unit.name).all(), contacts=Contact.query.filter_by(archived=False).order_by(Contact.display_name).all())
 
@@ -280,6 +282,18 @@ def tenancy_update(tid):
             sv.audit("rent changed", f"{t.unit.name}: {t.rent_amount} to {rent}")
             t.rent_amount = rent
             flash("Rent updated for future charges.", "ok")
+    elif action == "notice":
+        served, expires = sv.parse_date(request.form.get("served")), sv.parse_date(request.form.get("expires"))
+        if request.form.get("clear"):
+            sv.audit("notice cleared", f"{t.unit.name}: served {t.notice_served}, expiring {t.notice_expires}")
+            t.notice_served = t.notice_expires = t.notice_detail = None
+            flash("Notice removed from this tenancy.", "ok")
+        elif not served or not expires or expires < served:
+            flash("Enter the date the notice was served and the date it expires.", "bad")
+        else:
+            t.notice_served, t.notice_expires, t.notice_detail = served, expires, request.form.get("detail", "").strip()[:200] or None
+            sv.audit("notice recorded", f"{t.unit.name}: served {served}, expires {expires}")
+            flash("Notice recorded.", "ok")
     elif action == "checks":
         t.deposit_protected, t.right_to_rent_checked, t.agreement_signed = (bool(request.form.get(k)) for k in ("deposit_protected", "right_to_rent_checked", "agreement_signed"))
         t.deposit_amount = _amount("deposit_amount") or None
@@ -430,6 +444,14 @@ def short_lets():
 def compliance():
     if request.method == "POST":
         item = db.session.get(ComplianceItem, request.form.get("id", type=int) or 0) or ComplianceItem()
+        if request.form.get("action") == "gas":
+            site = db.session.get(Site, request.form.get("site_id", type=int) or 0)
+            if site:
+                site.no_gas = request.form.get("no_gas") == "1"
+                sv.audit("site gas supply changed", f"{site.name}: {'no gas' if site.no_gas else 'has gas'}")
+                db.session.commit()
+                flash("Saved.", "ok")
+            return redirect(url_for("main.compliance", site=site.id if site else None))
         if request.form.get("action") == "archive" and item.id:
             item.archived = True
             sv.audit("compliance item archived", f"{item.category} {item.expiry_date}")

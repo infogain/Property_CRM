@@ -266,6 +266,15 @@ def test_compliance_items_can_carry_a_document_link_and_load_from_a_file(app, cl
     with app.app_context():
         assert db.session.get(ComplianceItem, eid).link == "https://www.dropbox.com/home/new"
     assert client.get(f"/compliance?edit={eid}&show=attention").status_code == 200
+    with app.app_context():
+        sid = Site.query.one().id
+    assert "No gas</span>" not in client.get("/compliance").data.decode()
+    payload = json.dumps({"format": "gain-compliance-1", "items": [], "sites": [{"name": site, "no_gas": True}], "archive": ["dbx-site-fra"]}).encode()
+    client.post("/settings", data={"action": "import", "file": (io.BytesIO(payload), "c.json")}, content_type="multipart/form-data")
+    page = client.get(f"/compliance?site={sid}").data.decode()
+    assert "No gas</span>" in page and "This site does have gas" in page and ">Fire risk assessment</td>" not in page
+    client.post("/compliance", data={"action": "gas", "site_id": sid, "no_gas": "0"})
+    assert "No gas</span>" not in client.get("/compliance").data.decode()
 
 
 def test_receipts_on_a_charge_part_payment_and_money_on_account(app, client):
@@ -294,3 +303,18 @@ def test_receipts_on_a_charge_part_payment_and_money_on_account(app, client):
         p = sv.positions(dt.date(2026, 4, 1))[tid]
         assert len(made) == 1 and p["credit"] == 0 and p["out"] == rent - 150
     assert client.post("/charges/999999/receipt", data={"amount": "1", "date": "2026-03-05"}).status_code == 404
+
+
+def test_notice_served_is_recorded_and_listed_with_its_expiry(app, client):
+    with app.app_context():
+        t = Tenancy.query.one()
+        tid, unit = t.id, t.unit.name
+    assert "No tenancy has a notice recorded" in client.get("/tenancies?show=notice").data.decode()
+    r = client.post(f"/tenancies/{tid}/update", data={"action": "notice", "served": "2026-12-18", "expires": "2026-12-10"}, follow_redirects=True)
+    assert b"Enter the date the notice was served" in r.data  # expiry before service is refused
+    client.post(f"/tenancies/{tid}/update", data={"action": "notice", "served": "2026-12-18", "expires": "2027-04-18", "detail": "Form 3A, rent arrears"})
+    page = client.get("/tenancies?show=notice").data.decode()
+    assert unit in page and "18 Dec 2026" in page and "18 Apr 2027" in page and "Form 3A, rent arrears" in page and "Notice served (1)" not in page
+    assert "Notice served</span>" in client.get("/tenancies").data.decode()
+    client.post(f"/tenancies/{tid}/update", data={"action": "notice", "clear": "1"})
+    assert "No tenancy has a notice recorded" in client.get("/tenancies?show=notice").data.decode()

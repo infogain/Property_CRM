@@ -348,6 +348,16 @@ def import_compliance(p):
                 item.expiry_date = new
         if c.get("link"):
             item.link = clean_link(c["link"])
+        if c.get("archived") is False:
+            item.archived = False
+    for s in p.get("sites", []):
+        site = Site.query.filter_by(name=s.get("name")).first()
+        if site and "no_gas" in s:
+            site.no_gas = bool(s["no_gas"])
+    for key in p.get("archive", []):  # items replaced by a better record
+        old = ComplianceItem.query.filter_by(lv_key=key).first()
+        if old:
+            old.archived = True
     audit("compliance updated from file", f"{added} added, {updated} updated, {skipped} skipped")
     return {"added": added, "updated": updated, "skipped": skipped}
 

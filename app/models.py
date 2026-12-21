@@ -24,6 +24,7 @@ class Setting(db.Model):
 class Site(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), unique=True, nullable=False)
+    no_gas = db.Column(db.Boolean, default=False)  # no gas supply to any unit, so no gas safety certificate is needed
     units = db.relationship("Unit", back_populates="site", order_by="Unit.name")
 
 
@@ -86,6 +87,9 @@ class Tenancy(db.Model):
     right_to_rent_checked = db.Column(db.Boolean, default=False, nullable=False)
     agreement_signed = db.Column(db.Boolean, default=False, nullable=False)
     notes = db.Column(db.Text)
+    notice_served = db.Column(db.Date)  # a notice given to the tenant, for example for rent arrears
+    notice_expires = db.Column(db.Date)
+    notice_detail = db.Column(db.String(200))
     unit = db.relationship("Unit", back_populates="tenancies")
     tenants = db.relationship("Contact", secondary=tenancy_tenants, back_populates="tenancies")
     charges = db.relationship("Charge", back_populates="tenancy")
