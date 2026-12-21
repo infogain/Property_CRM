@@ -1,10 +1,11 @@
 """Convert a Landlord Vision export into a GAIN import file.
 
-    python tools/lv_to_import.py LV-export-data.json crm-import.json [--site "High Street"] [--sites sites.json] [--drop-tenancy 53]
+    python tools/lv_to_import.py LV-export-data.json crm-import.json [--site "High Street"] [--sites sites.json] [--drop-tenancy 53] [--drop-site "Old Road"]
 
 The output contains tenants' personal data. Keep it out of the repository (the .gitignore blocks *.json) and
 load it through Settings > Import data in the running app. --site keeps only units whose address contains the text.
 --drop-tenancy leaves out a tenancy (by its Landlord Vision id) that should not be carried across; repeat it for several.
+--drop-site leaves out every unit whose address contains the text, with its tenancies, ledger, certificates and documents.
 """
 import argparse
 import json
@@ -22,11 +23,13 @@ def site_of(addr):
     return re.sub(r"^(Flat|Apartment|Apt|Room|Unit|Office|Suite|Shop|Block)\s*\w*\s*,?\s*", "", addr or "", flags=re.I).strip() or "Unassigned"
 
 
-def convert(d, only=None, drop=()):
+def convert(d, only=None, drop=(), drop_sites=()):
     D = d["data"]["1"]; L = D["lists"]; S = D["sub"]
-    keep = lambda a: only is None or only.lower() in (a or "").lower()
+    dropped_text = lambda a: any(x.lower() in (a or "").lower() for x in drop_sites)
+    keep = lambda a: (only is None or only.lower() in (a or "").lower()) and not dropped_text(a)
     units = [u for u in L["units"] if keep(u["full_address"] or u["name"])]
     uid = {u["id"] for u in units}
+    gone_units = {u["id"] for u in L["units"]} - uid if (drop_sites and only is None) else set()
     out = {"format": "property-crm-import-1", "source": d["meta"]["source"], "exported_at": d["meta"]["exported_at"]}
     out["units"] = [{"id": u["id"], "site": site_of(u["full_address"] or u["name"]), "name": u["name"], "address": u["full_address"], "postcode": (u.get("property") or {}).get("postcode"),
                      "lettable": not u["name"].lower().startswith("block"), "archived": bool((u.get("property") or {}).get("archived"))} for u in units]
@@ -34,11 +37,12 @@ def convert(d, only=None, drop=()):
     for r in L["repeating-invoices?type=income"]:
         if r["status"] == "active":
             sched[r["tenancy_id"]].append(r)
-    tenancies, tids, cids = [], set(), set()
+    tenancies, tids, cids, gone_tids, gone_cids = [], set(), set(), set(), set()
     for t in L["tenancies"]:
         us = [z["id"] for x in t["tenants"] for z in x.get("units") or []]
         unit = next((z for z in us if z in uid), None)
         if unit is None or t["id"] in drop:
+            gone_tids.add(t["id"]); gone_cids.update(x["contact"]["id"] for x in t["tenants"])
             continue
         sc = sched.get(t["id"], []) if not t["archived"] else []
         rents = [x["rent"] for x in t["tenants"] if x.get("rent")]
@@ -64,25 +68,28 @@ def convert(d, only=None, drop=()):
     ch_ten = {c["id"]: c["tenancy"] for c in charges}
     payments, allocations, accs = [], [], set()
     current_by_contact = {c: t["id"] for t in tenancies if t["status"] == "current" for c in t["tenants"]}
+    gone_cids -= cids  # a contact with any tenancy that is kept stays
     for p in L["payments?type=income"]:
-        al = [a for a in (S["allocations"].get(str(p["id"])) or []) if isinstance(a, dict) and a["invoice"]["id"] in chids]
+        every = [a for a in (S["allocations"].get(str(p["id"])) or []) if isinstance(a, dict)]
+        al = [a for a in every if a["invoice"]["id"] in chids]
         contact = (p.get("contact") or {}).get("id")
-        if not al and not (only is None or contact in current_by_contact):
+        if (every and not al) or (not every and (contact in gone_cids or not (only is None or contact in current_by_contact))):
             continue
         tens = [ch_ten[a["invoice"]["id"]] for a in al if ch_ten.get(a["invoice"]["id"])]
         payments.append({"id": p["id"], "tenancy": tens[0] if tens else current_by_contact.get(contact), "contact": contact, "account": p["account"]["id"], "date": p["date"],
-                         "amount": p["amount"] if only is None else (sum(a["amount"] for a in al) or p["amount"]), "reference": p["reference"], "method": p["method"]})
+                         "amount": p["amount"] if len(al) == len(every) else sum(a["amount"] for a in al), "reference": p["reference"], "method": p["method"]})
         allocations += [{"payment": p["id"], "charge": a["invoice"]["id"], "amount": a["amount"]} for a in al]
         accs.add(p["account"]["id"]); cids.add(contact)
     out["payments"], out["allocations"] = payments, allocations
     if only is None:
-        cids = {c["id"] for c in L["contacts"]}
+        cids = {c["id"] for c in L["contacts"]} - gone_cids
     out["contacts"] = [{"id": c["id"], "name": c["display_name"], "company": c["company"], "email": c["email"], "phone": c["phone"],
                         "address": ", ".join(x for x in (c["address"], c["city"], c["postcode"]) if x) or None, "tags": ", ".join(t["name"] for t in c["tags"]), "notes": c["notes"],
                         "archived": c["archived"]} for c in L["contacts"] if c["id"] in cids]
     names = {a["id"]: a["name"] for a in L["accounts"]}
     out["bank_accounts"] = []
-    for aid in sorted(accs | ({int(k) for k in S["account"]} if only is None else set())):
+    used = {p["account"]["id"] for p in L["payments?type=income"]}
+    for aid in sorted(accs | ({int(k) for k in S["account"] if int(k) not in used} if only is None else set())):
         a = S["account"].get(str(aid)) or {}
         ba = a.get("bank_account") or {}
         out["bank_accounts"].append({"id": aid, "name": a.get("name") or names.get(aid) or f"Account {aid}", "bank": ba.get("bank"), "last4": str(ba.get("account_number") or "")[-4:],
@@ -107,7 +114,9 @@ def convert(d, only=None, drop=()):
     site_folder = re.compile(re.escape(only), re.I) if only else None
     out["documents"] = [{"id": x["id"], "name": x["name"], "folder": " / ".join(p["name"] for p in x["path"]), "location": loc.get(x["id"]), "size_kb": round(x["size"] / 1024),
                          "created": x["date_created"][:10], "signed": x["id"] in signed} for x in L["documents"]
-                        if only is None or any(u["id"] in uid for u in x.get("units") or []) or any(t["id"] in tids for t in x.get("tenancies") or [])
+                        if (only is None and not (any(u["id"] in gone_units for u in x.get("units") or []) or any(t["id"] in gone_tids for t in x.get("tenancies") or [])
+                                                  or dropped_text(" / ".join(p["name"] for p in x["path"]))))
+                        or (only is not None and (any(u["id"] in uid for u in x.get("units") or []) or any(t["id"] in tids for t in x.get("tenancies") or [])))
                         or (site_folder and any(site_folder.search(z.get("full_address") or "") for z in x.get("units") or []))]
     inv = D.get("settings", {}).get("invoice-settings") or {}
     out["settings"] = {"next_charge_number": int(inv.get("invoice_next_number") or 1), "charge_prefix": inv.get("invoice_prefix") or "INV-"}
@@ -116,10 +125,10 @@ def convert(d, only=None, drop=()):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("source"); ap.add_argument("dest"); ap.add_argument("--site"); ap.add_argument("--sites"); ap.add_argument("--drop-tenancy", type=int, action="append", default=[])
+    ap.add_argument("source"); ap.add_argument("dest"); ap.add_argument("--site"); ap.add_argument("--sites"); ap.add_argument("--drop-tenancy", type=int, action="append", default=[]); ap.add_argument("--drop-site", action="append", default=[])
     a = ap.parse_args()
     if a.sites:
         SITES.extend(tuple(x) for x in json.load(open(a.sites, encoding="utf-8")))
-    result = convert(json.load(open(a.source, encoding="utf-8")), a.site, set(a.drop_tenancy))
+    result = convert(json.load(open(a.source, encoding="utf-8")), a.site, set(a.drop_tenancy), tuple(a.drop_site))
     json.dump(result, open(a.dest, "w", encoding="utf-8"))
     print({k: len(v) for k, v in result.items() if isinstance(v, list)})
