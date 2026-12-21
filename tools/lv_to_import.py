@@ -1,9 +1,10 @@
-"""Convert a Landlord Vision export into a Property CRM import file.
+"""Convert a Landlord Vision export into a GAIN import file.
 
-    python tools/lv_to_import.py LV-export-data.json crm-import.json [--site "High Street"] [--sites sites.json]
+    python tools/lv_to_import.py LV-export-data.json crm-import.json [--site "High Street"] [--sites sites.json] [--drop-tenancy 53]
 
 The output contains tenants' personal data. Keep it out of the repository (the .gitignore blocks *.json) and
 load it through Settings > Import data in the running app. --site keeps only units whose address contains the text.
+--drop-tenancy leaves out a tenancy (by its Landlord Vision id) that should not be carried across; repeat it for several.
 """
 import argparse
 import json
@@ -21,7 +22,7 @@ def site_of(addr):
     return re.sub(r"^(Flat|Apartment|Apt|Room|Unit|Office|Suite|Shop|Block)\s*\w*\s*,?\s*", "", addr or "", flags=re.I).strip() or "Unassigned"
 
 
-def convert(d, only=None):
+def convert(d, only=None, drop=()):
     D = d["data"]["1"]; L = D["lists"]; S = D["sub"]
     keep = lambda a: only is None or only.lower() in (a or "").lower()
     units = [u for u in L["units"] if keep(u["full_address"] or u["name"])]
@@ -37,7 +38,7 @@ def convert(d, only=None):
     for t in L["tenancies"]:
         us = [z["id"] for x in t["tenants"] for z in x.get("units") or []]
         unit = next((z for z in us if z in uid), None)
-        if unit is None:
+        if unit is None or t["id"] in drop:
             continue
         sc = sched.get(t["id"], []) if not t["archived"] else []
         rents = [x["rent"] for x in t["tenants"] if x.get("rent")]
@@ -115,10 +116,10 @@ def convert(d, only=None):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("source"); ap.add_argument("dest"); ap.add_argument("--site"); ap.add_argument("--sites")
+    ap.add_argument("source"); ap.add_argument("dest"); ap.add_argument("--site"); ap.add_argument("--sites"); ap.add_argument("--drop-tenancy", type=int, action="append", default=[])
     a = ap.parse_args()
     if a.sites:
         SITES.extend(tuple(x) for x in json.load(open(a.sites, encoding="utf-8")))
-    result = convert(json.load(open(a.source, encoding="utf-8")), a.site)
+    result = convert(json.load(open(a.source, encoding="utf-8")), a.site, set(a.drop_tenancy))
     json.dump(result, open(a.dest, "w", encoding="utf-8"))
     print({k: len(v) for k, v in result.items() if isinstance(v, list)})

@@ -1,4 +1,4 @@
-"""Property CRM: a rent ledger and lettings manager. Application factory."""
+"""GAIN: a rent ledger and lettings manager. Application factory."""
 import datetime as dt
 import hmac
 import os

@@ -1,4 +1,6 @@
-# Property CRM
+# GAIN
+
+GAIN is the lettings system for the Gain portfolio.
 
 A rent ledger and lettings manager built to replace the parts of Landlord Vision that are actually used:
 units, tenancies, contacts, rent charges, payments, arrears chasing, bank matching, certificates and reports.

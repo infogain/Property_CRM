@@ -486,7 +486,7 @@ def settings():
                 try:
                     payload = json.load(f.stream)
                     if not isinstance(payload, dict) or payload.get("format") != "property-crm-import-1":
-                        raise ValueError("This is not a Property CRM import file. Use the file produced by tools/lv_to_import.py.")
+                        raise ValueError("This is not a GAIN import file. Use the file produced by tools/lv_to_import.py.")
                     counts = sv.import_payload(payload)
                     db.session.commit()
                     flash("Import complete: " + ", ".join(f"{v} {k.lower()} records" for k, v in sorted(counts.items())), "ok")
