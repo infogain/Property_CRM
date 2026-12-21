@@ -233,3 +233,15 @@ def test_an_older_database_gains_the_new_columns(tmp_path):
     with app2.app_context():
         assert {u.name: u.category for u in Unit.query} == {"A": "long_let", "Block": "not_let"}
         assert BankLine.query.count() == 0 and sv.short_let_groups() == []
+
+
+def test_tenancies_can_be_searched(app, client):
+    with app.app_context():
+        t = Tenancy.query.first()
+        name, unit = t.tenants[0].display_name, t.unit.name
+    surname = name.split()[-1]
+    page = client.get(f"/tenancies?q={surname.upper()}").data.decode()
+    assert unit in page and "1 match" in page
+    assert "Nothing matches that search." in client.get("/tenancies?q=zzzznobody").data.decode()
+    assert unit in client.get(f"/tenancies?show=all&q={unit.split()[0]}+{surname.lower()}").data.decode()
+    assert "Nothing matches" in client.get(f"/tenancies?show=ended&q={surname}").data.decode()

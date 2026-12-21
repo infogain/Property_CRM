@@ -336,7 +336,7 @@ def short_let_groups(on=None):
     on = on or today()
     out = []
     for s in Site.query.order_by(Site.name):
-        units = [u for u in s.units if u.category == "short_let" and not u.archived]
+        units = sorted((u for u in s.units if u.category == "short_let" and not u.archived), key=lambda u: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", u.name)])
         income = ShortLetIncome.query.filter_by(site_id=s.id).order_by(ShortLetIncome.date.desc(), ShortLetIncome.id.desc()).all()
         if not units and not income:
             continue

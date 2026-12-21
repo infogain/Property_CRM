@@ -1,6 +1,7 @@
 """All pages. Every route except login and the health check needs a signed-in user (enforced in create_app)."""
 import csv
 import datetime as dt
+import re
 import io
 import json
 import secrets
@@ -205,11 +206,19 @@ def tenancies():
             flash("Tenancy created. The first rent charge will be raised on its due date.", "ok")
             return redirect(url_for("main.tenancy", tid=t.id))
         return redirect(url_for("main.tenancies"))
-    show = request.args.get("show", "current")
-    q = Tenancy.query if show == "all" else Tenancy.query.filter_by(status=show)
-    rows = sorted(q.all(), key=lambda t: (t.unit.site.name, t.unit.name))
+    show, find = request.args.get("show", "current"), " ".join(request.args.get("q", "").split())[:100]
+    words = find.lower().split()
+
+    def hit(t):  # every word typed must appear somewhere in the tenancy's unit, site, tenants or their contact details
+        hay = " ".join(filter(None, [t.unit.name, t.unit.site.name, t.unit.address, t.unit.postcode, sv.TENANCY_TYPES.get(t.tenancy_type, ""), t.notes]
+                              + [x for c in t.tenants for x in (c.display_name, c.company, c.email, c.phone)])).lower()
+        label = f"{t.unit.name} {t.unit.site.name}".lower()  # a short number such as a flat number must match a whole word in the unit, not part of a phone number
+        return all(re.search(rf"\b{w}\b", label) if w.isdigit() and len(w) < 5 else (w in hay or w in hay.replace(" ", "")) for w in words)
+    found = [t for t in Tenancy.query.all() if hit(t)] if words else Tenancy.query.all()
+    counts = {"current": sum(t.status == "current" for t in found), "ended": sum(t.status == "ended" for t in found), "all": len(found)}
+    rows = sorted([t for t in found if show == "all" or t.status == show], key=lambda t: (t.unit.site.name, t.unit.name))
     pos, on = sv.positions(), sv.today()
-    return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip,
+    return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip, find=find, counts=counts,
                            units=Unit.query.filter_by(archived=False).order_by(Unit.name).all(), contacts=Contact.query.filter_by(archived=False).order_by(Contact.display_name).all())
 
 

@@ -63,3 +63,6 @@ h3{font-size:14px;margin:16px 0 4px;color:var(--slate)}
 table.docs td:first-child{width:70%}
 .tabs.flat{margin:0}
 code{background:#eef1f4;border-radius:6px;padding:2px 6px;font-size:13px;word-break:break-all}
+.search{display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.search input[type=search]{flex:1 1 320px;max-width:520px;padding:8px 11px;border:1px solid #b9c5cf;border-radius:8px;font:inherit;background:#fff}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
