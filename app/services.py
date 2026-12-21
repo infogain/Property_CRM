@@ -1,8 +1,5 @@
-"""Business logic: the rent ledger, raising charges, bank matching, arrears and data import."""
-import csv
+"""Business logic: the rent ledger, raising charges, arrears, short lets and data import."""
 import datetime as dt
-import hashlib
-import io
 import re
 from collections import defaultdict
 from decimal import Decimal
@@ -252,84 +249,7 @@ def arrears_pack(on=None):
     return pack
 
 
-# ---------------------------------------------------------------- bank
-
-def _pick(header, *names):
-    for n in names:
-        for h in header:
-            if h and h.strip().lower() == n:
-                return h
-    return None
-
-
-def import_bank_csv(account, text):
-    """Read a bank statement CSV. Works with Lloyds exports and most others that have date, description and amount columns."""
-    rows = list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
-    if not rows:
-        raise ValueError("The file has no rows")
-    header = list(rows[0].keys())
-    c_date = _pick(header, "transaction date", "date", "posting date")
-    c_desc = _pick(header, "transaction description", "description", "details", "narrative", "reference", "memo")
-    c_in = _pick(header, "credit amount", "credit", "paid in", "money in")
-    c_out = _pick(header, "debit amount", "debit", "paid out", "money out")
-    c_amt = _pick(header, "amount", "value")
-    c_bal = _pick(header, "balance", "running balance")
-    if not c_date or not (c_amt or c_in or c_out):
-        raise ValueError("Could not find date and amount columns. Expected headings such as Transaction Date, Transaction Description, Credit Amount, Debit Amount.")
-    num = lambda s: money(re.sub(r"[£,\s]", "", s or "") or 0)
-    added = skipped = 0
-    seen = defaultdict(int)
-    latest = None
-    for r in rows:
-        date = parse_date(r.get(c_date))
-        if not date:
-            continue
-        amount = num(r.get(c_amt)) if c_amt else num(r.get(c_in)) - num(r.get(c_out))
-        if amount == 0:
-            continue
-        desc = (r.get(c_desc) or "").strip() if c_desc else ""
-        base = f"{account.id}|{date}|{amount}|{desc}|{(r.get(c_bal) or '').strip() if c_bal else ''}"
-        seen[base] += 1
-        fp = hashlib.sha256(f"{base}|{seen[base]}".encode()).hexdigest()
-        if BankLine.query.filter_by(fingerprint=fp).first():
-            skipped += 1
-            continue
-        db.session.add(BankLine(account_id=account.id, date=date, amount=amount, description=desc[:400], fingerprint=fp))
-        added += 1
-        if c_bal and (r.get(c_bal) or "").strip() and (latest is None or date >= latest[0]):
-            latest = (date, num(r.get(c_bal)))
-    if latest and (account.statement_date is None or latest[0] >= account.statement_date):
-        account.statement_date, account.statement_balance = latest
-    audit("bank statement imported", f"{account.name}: {added} new line(s), {skipped} already held")
-    return added, skipped
-
-
-def suggest_matches(line, tenancies, pos):
-    """Rank current tenancies as likely sources of a bank receipt. A person always confirms."""
-    text = re.sub(r"[^A-Z0-9 ]", " ", (line.description or "").upper())
-    words = set(text.split())
-    amount = money(line.amount)
-    out = []
-    for t in tenancies:
-        score, why = 0, []
-        for c in t.tenants:
-            parts = [w for w in re.sub(r"[^A-Z ]", " ", c.display_name.upper()).split() if len(w) >= 3 and w not in {"MRS", "MISS", "AND", "THE"}]
-            if parts and parts[-1] in words:
-                score += 5
-                why.append("surname in the bank description")
-                break
-        if t.rent_amount and money(t.rent_amount) == amount:
-            score += 3
-            why.append("amount equals the rent")
-        p = pos.get(t.id)
-        if p and p["out"] > 0 and p["out"] == amount:
-            score += 3
-            why.append("amount equals the balance due")
-        if score >= 3:
-            out.append({"tenancy": t, "score": score, "why": ", ".join(dict.fromkeys(why))})
-    out.sort(key=lambda m: -m["score"])
-    return out[:3]
-
+# ---------------------------------------------------------------- short lets
 
 def short_let_groups(on=None):
     """Each site that has short-let units, with the income recorded against the group."""

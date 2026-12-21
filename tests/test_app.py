@@ -92,25 +92,17 @@ def test_arrears_pack_drafts_a_polite_email(app):
         assert "Dear Mr Example" in pack[0]["draft"] and "late fee" not in pack[0]["draft"].lower()
 
 
-def test_bank_statement_upload_match_and_no_duplicates(app, client):
+def test_bank_page_is_gone_and_owing_tab_lists_balances(app, client):
     with app.app_context():
         sv.raise_due_charges(dt.date(2026, 1, 31))
         db.session.commit()
-        aid = BankAccount.query.one().id
-    csv_text = "Transaction Date,Transaction Type,Transaction Description,Debit Amount,Credit Amount,Balance\n31/01/2026,FPI,S EXAMPLE RENT,,600.00,1600.00\n31/01/2026,DD,WATER CO,45.10,,1554.90\n"
-    for expected in (b"2 new line", b"0 new line"):
-        r = client.post(f"/bank/{aid}", data={"statement": (io.BytesIO(csv_text.encode()), "s.csv")}, content_type="multipart/form-data", follow_redirects=True)
-        assert expected in r.data
-    with app.app_context():
-        line = BankLine.query.filter(BankLine.amount > 0).one()
         t = Tenancy.query.one()
-        sug = sv.suggest_matches(line, [t], sv.positions(dt.date(2026, 2, 1)))
-        assert sug and sug[0]["tenancy"].id == t.id and sug[0]["score"] >= 8
-        lid, tid = line.id, t.id
-    client.post(f"/bank/line/{lid}", data={"action": "match", "tenancy_id": tid})
-    with app.app_context():
-        assert BankLine.query.get(lid).status == "matched" and Payment.query.count() == 1
-        assert sv.positions(dt.date(2026, 2, 1))[tid]["out"] == 0
+        tid, unit = t.id, t.unit.name
+    assert client.get("/bank").status_code == 404 and b">Bank<" not in client.get("/").data
+    assert unit in client.get("/tenancies?show=owing").data.decode() and "0 current at £0.00" in client.get("/").data.decode()
+    client.post(f"/tenancies/{tid}/payment", data={"amount": "5000", "date": "2026-02-01"})
+    assert "None." in client.get("/tenancies?show=owing").data.decode()
+    assert "1 current at £0.00" in client.get("/").data.decode()
 
 
 def test_import_is_repeatable(app, client):
@@ -136,7 +128,7 @@ def test_every_page_renders(app, client):
         db.session.commit()
         tid, uid, cid, aid = Tenancy.query.one().id, Unit.query.one().id, Contact.query.one().id, BankAccount.query.one().id
     for path in ["/", "/units", f"/units/{uid}", "/tenancies", "/tenancies?show=all", f"/tenancies/{tid}", "/contacts", f"/contacts/{cid}", "/charges", "/charges?show=all&format=csv", "/payments",
-                 "/arrears", "/arrears?format=csv", "/bank", f"/bank/{aid}", "/compliance", "/reports", "/reports?format=aged", "/reports?format=roll", "/documents", "/settings"]:
+                 "/arrears", "/arrears?format=csv", "/short-lets", "/tenancies?show=owing", "/compliance", "/reports", "/reports?format=aged", "/reports?format=roll", "/documents", "/settings"]:
         r = client.get(path)
         assert r.status_code == 200, path
     assert "default-src 'self'" in client.get("/").headers["Content-Security-Policy"]
@@ -204,15 +196,10 @@ def test_short_lets_sit_outside_the_let_count_and_take_pooled_income(app, client
         db.session.commit()
     assert "1 of 2" in client.get("/").data.decode()  # a vacant commercial unit counts in the let figure
     client.post("/short-lets", data={"site_id": sid, "amount": "1,250.50", "date": "2026-12-01", "source": "Airbnb"})
-    csv_text = "Date,Description,Amount\n05/12/2026,AIRBNB PAYMENTS UK,840.00\n"
-    client.post(f"/bank/{aid}", data={"statement": (io.BytesIO(csv_text.encode()), "s.csv")}, content_type="multipart/form-data")
-    assert b"mentions Airbnb" in client.get(f"/bank/{aid}").data
-    with app.app_context():
-        lid = BankLine.query.one().id
-    client.post(f"/bank/line/{lid}", data={"action": "match", "tenancy_id": f"s{sid}"})
+    client.post("/short-lets", data={"site_id": sid, "amount": "840", "date": "2026-12-05", "source": "Airbnb", "account_id": aid})
     with app.app_context():
         g = sv.short_let_groups(dt.date(2026, 12, 21))[0]
-        assert g["all"] == Decimal("2090.50") and len(g["units"]) == 1 and BankLine.query.one().status == "matched" and Payment.query.count() == 0
+        assert g["all"] == Decimal("2090.50") and len(g["units"]) == 1 and Payment.query.count() == 0
     assert client.get("/short-lets").status_code == 200
     client.post(f"/units/{air_id}", data={"name": "Flat 2, Test House", "site": "Test House", "category": "long_let"})
     assert "1 of 3" in client.get("/").data.decode()

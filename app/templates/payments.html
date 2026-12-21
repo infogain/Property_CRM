@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<h1>Payments</h1><p class="sub">{{ total }} payment(s) recorded.{% if total > 1500 %} Showing the newest 1,500.{% endif %} To record a payment, open the tenancy or match it from the Bank page.</p>
+<h1>Payments</h1><p class="sub">{{ total }} payment(s) recorded.{% if total > 1500 %} Showing the newest 1,500.{% endif %} To record a payment, open the tenancy and use Record money received.</p>
 <div class="card"><div class="scroll"><table><thead><tr><th>Date</th><th>Tenant</th><th>Unit</th><th>Reference</th><th>Paid into</th><th class="n">Amount</th></tr></thead><tbody>
 {% for p in rows %}<tr><td>{{ p.date|d }}</td><td>{{ p.contact.display_name if p.contact else '' }}</td><td>{% if p.tenancy %}<a href="{{ url_for('main.tenancy', tid=p.tenancy.id) }}">{{ p.tenancy.unit.name }}</a>{% endif %}</td><td>{{ p.reference or '' }}</td><td>{{ p.bank_account.name if p.bank_account else '' }}</td><td class="n">{{ p.amount|gbp }}</td></tr>
 {% else %}<tr><td colspan="6" class="mut">None.</td></tr>{% endfor %}</tbody></table></div></div>

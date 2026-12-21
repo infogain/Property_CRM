@@ -3,7 +3,7 @@
 GAIN is the lettings system for the Gain portfolio.
 
 A rent ledger and lettings manager built to replace the parts of Landlord Vision that are actually used:
-units, tenancies, contacts, rent charges, payments, arrears chasing, bank matching, certificates and reports.
+units, tenancies, contacts, rent charges, payments, arrears chasing, short lets, certificates and reports.
 
 This is a first working version for testing. It is not yet a finished product.
 
@@ -15,7 +15,7 @@ This is a first working version for testing. It is not yet a finished product.
 | Units and tenancies | Every unit by site, tenancy history, start a tenancy, change rent, end a tenancy |
 | Rent ledger | Rent charged automatically on each due date, payments set against the oldest charge first, a printable statement per tenancy |
 | Arrears | A pack of every overdue tenancy with a drafted, polite email to copy. The app never sends email |
-| Bank | Upload a statement CSV from online banking; the app proposes which tenancy each receipt belongs to and a person confirms |
+| Short lets | Units let by the night are grouped per site and their income is recorded against the group |
 | Compliance | Certificates and insurance with expiry dates, and a per-unit view of what is held |
 | Reports | Aged receivables and rent roll, on screen and as CSV |
 | Documents | A searchable index of documents held elsewhere. Files are not stored in the app |
@@ -23,7 +23,7 @@ This is a first working version for testing. It is not yet a finished product.
 
 ## What it does not do
 
-- No live bank feed. Statements are uploaded by hand.
+- No bank page or bank feed. Rent received is recorded by hand on the tenancy, and the Owing tab on Tenancies shows who has a balance.
 - No e-signatures, no tenant portal, no SMS or WhatsApp, no email sending.
 - No expenses, mortgages or accounting reports. It is a rent ledger, not a set of company books.
 - No Making Tax Digital submissions.

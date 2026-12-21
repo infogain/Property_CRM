@@ -15,8 +15,8 @@ from werkzeug.security import check_password_hash
 
 from . import backup as bk
 from . import services as sv
-from .models import (Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment, ShortLetIncome, Site,
-                     Tenancy, Unit, User, db)
+from .models import (Audit, BankAccount, Charge, ComplianceItem, Contact, Document, Payment, Site, Tenancy,
+                     Unit, User, db)
 
 bp = Blueprint("main", __name__)
 
@@ -128,7 +128,7 @@ def dashboard():
     tot = lambda k: sum((s[k] for _, s in rows), sv.D0 if k in ("out", "overdue", "roll") else 0)
     totals = {"units": tot("units"), "let": tot("let"), "short": tot("short"), "comm": tot("comm"), "out": sum((p["out"] for p in pos.values()), sv.D0),
               "overdue": sum((p["overdue"] for p in pos.values()), sv.D0), "roll": tot("roll"),
-              "bank": BankLine.query.filter(BankLine.status == "unmatched", BankLine.amount > 0).count(), "tenancies": len(current)}
+              "owing": sum(1 for p in pos.values() if p["out"] > 0), "settled": sum(1 for t in current if not pos.get(t.id) or pos[t.id]["out"] <= 0), "tenancies": len(current)}
     worst = sorted([(t, pos[t.id]) for t in Tenancy.query.all() if pos.get(t.id) and pos[t.id]["overdue"] > 0], key=lambda r: -r[1]["days"])[:8]
     return render_template("dashboard.html", totals=totals, by_site=rows, expiring=expiring, worst=worst, on=on, empty=not units, short_lets=sv.short_let_groups(on))
 
@@ -213,9 +213,10 @@ def tenancies():
         label = f"{t.unit.name} {t.unit.site.name}".lower()  # a short number such as a flat number must match a whole word in the unit, not part of a phone number
         return all(re.search(rf"\b{w}\b", label) if w.isdigit() and len(w) < 5 else (w in hay or w in hay.replace(" ", "")) for w in words)
     found = [t for t in Tenancy.query.all() if hit(t)] if words else Tenancy.query.all()
-    counts = {"current": sum(t.status == "current" for t in found), "ended": sum(t.status == "ended" for t in found), "all": len(found)}
-    rows = sorted([t for t in found if show == "all" or t.status == show], key=lambda t: (t.unit.site.name, t.unit.name))
     pos, on = sv.positions(), sv.today()
+    owes = lambda t: bool(pos.get(t.id)) and pos[t.id]["out"] > 0
+    counts = {"current": sum(t.status == "current" for t in found), "owing": sum(owes(t) for t in found), "ended": sum(t.status == "ended" for t in found), "all": len(found)}
+    rows = sorted([t for t in found if show == "all" or (owes(t) if show == "owing" else t.status == show)], key=lambda t: (t.unit.site.name, t.unit.name))
     return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip, find=find, counts=counts,
                            units=Unit.query.filter_by(archived=False).order_by(Unit.name).all(), contacts=Contact.query.filter_by(archived=False).order_by(Contact.display_name).all())
 
@@ -360,82 +361,6 @@ def arrears():
                     [[r["tenancy"].unit.site.name, r["tenancy"].unit.name, r["tenancy"].tenant_names, "; ".join(c.email or "" for c in r["tenancy"].tenants),
                       "; ".join(c.phone or "" for c in r["tenancy"].tenants), r["pos"]["overdue"], r["pos"]["days"], r["pos"]["oldest"], r["pos"]["last_date"], r["step"]] for r in pack])
     return render_template("arrears.html", pack=pack, on=on, total=sum((r["pos"]["overdue"] for r in pack), sv.D0))
-
-
-# ---------------------------------------------------------------- bank
-
-@bp.route("/bank", methods=["GET", "POST"])
-def bank():
-    if request.method == "POST":
-        name = request.form.get("name", "").strip()
-        if name:
-            db.session.add(BankAccount(name=name, bank=request.form.get("bank", "").strip() or None, last4=(request.form.get("last4", "").strip()[-4:] or None)))
-            sv.audit("bank account added", name)
-            db.session.commit()
-            flash("Account added.", "ok")
-        return redirect(url_for("main.bank"))
-    accounts = BankAccount.query.order_by(BankAccount.name).all()
-    waiting = {a.id: BankLine.query.filter_by(account_id=a.id, status="unmatched").filter(BankLine.amount > 0).count() for a in accounts}
-    received = dict(db.session.query(Payment.bank_account_id, db.func.sum(Payment.amount)).group_by(Payment.bank_account_id).all())
-    return render_template("bank.html", accounts=accounts, waiting=waiting, received=received)
-
-
-@bp.route("/bank/<int:aid>", methods=["GET", "POST"])
-def bank_account(aid):
-    a = db.get_or_404(BankAccount, aid)
-    if request.method == "POST":
-        f = request.files.get("statement")
-        if not f or not f.filename:
-            flash("Choose a CSV file exported from online banking.", "bad")
-        else:
-            try:
-                added, skipped = sv.import_bank_csv(a, f.read().decode("utf-8-sig", errors="replace"))
-                db.session.commit()
-                flash(f"{added} new line(s) added; {skipped} were already held.", "ok")
-            except ValueError as e:
-                db.session.rollback()
-                flash(str(e), "bad")
-        return redirect(url_for("main.bank_account", aid=a.id))
-    pos = sv.positions()
-    current = Tenancy.query.filter_by(status="current").all()
-    lines = BankLine.query.filter_by(account_id=a.id, status="unmatched").order_by(BankLine.date.desc()).limit(300).all()
-    money_in = [(ln, sv.suggest_matches(ln, current, pos)) for ln in lines if ln.amount > 0]
-    money_out = [ln for ln in lines if ln.amount < 0]
-    done = BankLine.query.filter(BankLine.account_id == a.id, BankLine.status != "unmatched").order_by(BankLine.date.desc()).limit(50).all()
-    groups = [g["site"] for g in sv.short_let_groups() if g["units"]]
-    hint = {ln.id: groups[0].id for ln, _ in money_in if len(groups) == 1 and "AIRBNB" in (ln.description or "").upper()}
-    return render_template("bank_account.html", a=a, money_in=money_in, money_out=money_out, done=done, tenancies=sorted(current, key=lambda t: t.unit.name), groups=groups, hint=hint)
-
-
-@bp.post("/bank/line/<int:lid>")
-def bank_line(lid):
-    ln = db.get_or_404(BankLine, lid)
-    if ln.status != "unmatched":
-        flash("That line has already been dealt with.", "bad")
-    elif request.form.get("action") == "ignore":
-        ln.status = "ignored"
-        sv.audit("bank line ignored", f"{ln.date} {ln.amount} {ln.description}")
-        flash("Line set aside.", "ok")
-    elif request.form.get("tenancy_id", "").startswith("s"):
-        site = db.session.get(Site, int(request.form["tenancy_id"][1:] or 0)) if request.form["tenancy_id"][1:].isdigit() else None
-        if not site or ln.amount <= 0:
-            flash("Choose where this receipt belongs.", "bad")
-        else:
-            inc = sv.record_short_let_income(site, ln.amount, ln.date, "Bank receipt", ln.description, ln.account)
-            db.session.flush()
-            ln.status, ln.short_let_income_id = "matched", inc.id
-            flash(f"Recorded as short-let income for {site.name}.", "ok")
-    else:
-        t = db.session.get(Tenancy, request.form.get("tenancy_id", type=int) or 0)
-        if not t or ln.amount <= 0:
-            flash("Choose the tenancy this receipt belongs to.", "bad")
-        else:
-            pay, left = sv.record_payment(t, ln.amount, ln.date, ln.description, ln.account, "bank")
-            db.session.flush()
-            ln.status, ln.payment_id = "matched", pay.id
-            flash(f"Matched to {t.unit.name}." + (f" £{left:,.2f} is held as credit." if left > 0 else ""), "ok")
-    db.session.commit()
-    return redirect(url_for("main.bank_account", aid=ln.account_id))
 
 
 # ---------------------------------------------------------------- short lets

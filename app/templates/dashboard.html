@@ -6,7 +6,7 @@
   <div class="kpi"><div class="l">Monthly rent roll</div><div class="v">{{ totals.roll|gbp }}</div><div class="s">Monthly equivalent</div></div>
   <div class="kpi"><div class="l">Outstanding</div><div class="v">{{ totals.out|gbp }}</div><div class="s">All unpaid charges</div></div>
   <div class="kpi"><div class="l">Of which overdue</div><div class="v {{ 'red' if totals.overdue > 0 }}">{{ totals.overdue|gbp }}</div><div class="s"><a href="{{ url_for('main.arrears') }}">Open arrears pack</a></div></div>
-  <div class="kpi"><div class="l">Bank receipts to match</div><div class="v">{{ totals.bank }}</div><div class="s"><a href="{{ url_for('main.bank') }}">Open bank</a></div></div>
+  <div class="kpi"><div class="l">Tenancies owing</div><div class="v">{{ totals.owing }}</div><div class="s">{{ totals.settled }} current at £0.00 · <a href="{{ url_for('main.tenancies', show='owing') }}">See who owes</a></div></div>
 </div>
 <div class="grid2">
 <div class="card"><h2>By site</h2><div class="scroll"><table><thead><tr><th>Site</th><th class="n">Let</th><th>Also</th><th class="n">Rent roll</th><th class="n">Outstanding</th><th class="n">Overdue</th></tr></thead><tbody>

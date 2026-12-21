@@ -1,8 +1,0 @@
-{% extends "base.html" %}{% block body %}
-<h1>Bank</h1><p class="sub">There is no live bank feed. Export a statement as CSV from online banking, upload it to the account, then confirm the proposed matches.</p>
-<div class="card"><div class="scroll"><table><thead><tr><th>Account</th><th>Bank</th><th>Ending</th><th class="n">Statement balance</th><th>Statement date</th><th class="n">Rent received (all time)</th><th class="n">Receipts to match</th></tr></thead><tbody>
-{% for a in accounts %}<tr><td><a href="{{ url_for('main.bank_account', aid=a.id) }}">{{ a.name }}</a></td><td>{{ a.bank or '' }}</td><td>{{ a.last4 or '' }}</td><td class="n">{{ a.statement_balance|gbp }}</td><td>{{ a.statement_date|d }}</td><td class="n">{{ received.get(a.id)|gbp }}</td>
-<td class="n">{% if waiting[a.id] %}<span class="chip warn">{{ waiting[a.id] }}</span>{% else %}0{% endif %}</td></tr>{% else %}<tr><td colspan="7" class="mut">No accounts yet.</td></tr>{% endfor %}</tbody></table></div>
-<details class="noprint"><summary>Add an account</summary><form method="post" class="form">{{ csrf() }}<div><label for="bn">Name</label><input id="bn" name="name" required></div><div><label for="bb">Bank</label><input id="bb" name="bank"></div>
-<div><label for="bl">Last four digits only</label><input id="bl" name="last4" maxlength="4" inputmode="numeric"></div><button>Add account</button></form></details></div>
-{% endblock %}
