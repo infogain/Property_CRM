@@ -7,7 +7,7 @@ import pytest
 
 from app import create_app
 from app import services as sv
-from app.models import BankAccount, BankLine, Charge, Contact, Payment, Site, Tenancy, Unit, User, db, ComplianceItem
+from app.models import BankAccount, BankLine, Charge, Contact, Job, Payment, Site, Tenancy, Unit, User, db, ComplianceItem
 from werkzeug.security import generate_password_hash
 
 PASSWORD = "correct horse battery"
@@ -129,7 +129,7 @@ def test_every_page_renders(app, client):
         db.session.commit()
         tid, uid, cid, aid = Tenancy.query.one().id, Unit.query.one().id, Contact.query.one().id, BankAccount.query.one().id
     for path in ["/", "/units", f"/units/{uid}", "/tenancies", "/tenancies?show=all", f"/tenancies/{tid}", "/contacts", f"/contacts/{cid}", "/charges", "/charges?show=all&format=csv", "/payments",
-                 "/arrears", "/arrears?format=csv", "/short-lets", "/tenancies?show=owing", "/compliance", "/reports", "/reports?format=aged", "/reports?format=roll", "/documents", "/settings"]:
+                 "/arrears", "/arrears?format=csv", "/short-lets", "/tenancies?show=owing", "/tenancies?show=voids", "/maintenance", "/maintenance?show=all&format=csv", "/compliance", "/reports", "/reports?format=aged", "/reports?format=roll", "/documents", "/settings"]:
         r = client.get(path)
         assert r.status_code == 200, path
     assert "default-src 'self'" in client.get("/").headers["Content-Security-Policy"]
@@ -314,7 +314,111 @@ def test_notice_served_is_recorded_and_listed_with_its_expiry(app, client):
     assert b"Enter the date the notice was served" in r.data  # expiry before service is refused
     client.post(f"/tenancies/{tid}/update", data={"action": "notice", "served": "2026-12-18", "expires": "2027-04-18", "detail": "Form 3A, rent arrears"})
     page = client.get("/tenancies?show=notice").data.decode()
-    assert unit in page and "18 Dec 2026" in page and "18 Apr 2027" in page and "Form 3A, rent arrears" in page and "Notice served (1)" not in page
+    assert unit in page and "18 Dec 2026" in page and "18 Apr 2027" in page and "Form 3A, rent arrears" in page and "Notice served (1)" in page
     assert "Notice served</span>" in client.get("/tenancies").data.decode()
     client.post(f"/tenancies/{tid}/update", data={"action": "notice", "clear": "1"})
     assert "No tenancy has a notice recorded" in client.get("/tenancies?show=notice").data.decode()
+
+
+def test_voids_list_empty_units_and_tenants_who_are_leaving(app, client, monkeypatch):
+    monkeypatch.setattr(sv, "today", lambda: dt.date(2026, 12, 21))
+    with app.app_context():
+        t = Tenancy.query.one()
+        tid, uid, unit = t.id, t.unit_id, t.unit.name
+        db.session.add_all([Unit(site_id=t.unit.site_id, name="Flat 2, Test House", category="short_let"), Unit(site_id=t.unit.site_id, name="Flat 3, Test House")])  # a short let is never a void
+        db.session.commit()
+    page = client.get("/tenancies?show=voids").data.decode()
+    assert "Voids (1)" in page and "Flat 3, Test House" in page and "Flat 2, Test House</a>" not in page and "No tenancy on record" in page and "No tenant is recorded as leaving" in page
+    r = client.post(f"/tenancies/{tid}/update", data={"action": "leaving"}, follow_redirects=True)
+    assert b"Enter the date the tenant expects to leave" in r.data
+    client.post(f"/tenancies/{tid}/update", data={"action": "leaving", "leaving_on": "2027-01-31", "leaving_note": "Re-let agreed"})
+    page = client.get("/tenancies?show=voids").data.decode()
+    assert unit in page and "31 Jan 2027" in page and "Re-let agreed" in page and ">41<" in page.replace(" ", "")
+    assert "Leaving 31 Jan 2027" in client.get("/tenancies").data.decode()
+    client.post(f"/tenancies/{tid}/update", data={"action": "end", "end_date": "2026-12-01"})
+    page = client.get("/tenancies?show=voids").data.decode()
+    assert "Voids (2)" in page and "01 Dec 2026" in page and "Mr Sam Example" in page and "£394.52" in page  # 20 days at £600 a month
+    assert "£600.00" in page and "No tenant is recorded as leaving" in page  # an ended tenancy is no longer "leaving"
+    client.post(f"/units/{uid}", data={"action": "void_note", "void_note": "On the market", "back": "voids"})
+    assert 'value="On the market"' in client.get("/tenancies?show=voids").data.decode()
+    home = client.get("/").data.decode()
+    assert "Vacant units" in home and "Open repairs" in home
+
+
+def test_repair_jobs_are_added_changed_and_listed(app, client, monkeypatch):
+    monkeypatch.setattr(sv, "today", lambda: dt.date(2026, 12, 21))
+    with app.app_context():
+        uid = Unit.query.one().id
+    assert b"Enter what the job is" in client.post("/maintenance", data={"title": " "}, follow_redirects=True).data
+    client.post("/maintenance", data={"title": "Leaking tap", "priority": "urgent", "unit_id": uid, "reported": "2026-12-01", "due": "2026-12-10", "assignee": "Pat"})
+    page = client.get("/maintenance").data.decode()
+    assert "Leaking tap" in page and "Open (1)" in page and "Overdue (1)" in page and "Overdue 11 days" in page and "Urgent" in page
+    with app.app_context():
+        jid = Job.query.one().id
+    client.post("/maintenance", data={"id": jid, "title": "Leaking tap", "priority": "urgent", "unit_id": uid, "status": "done", "completed": "2026-12-15", "contractor": "A Plumber", "cost": "85", "notes": "Washer replaced"})
+    page = client.get("/maintenance?show=done").data.decode()
+    assert "Completed 15 Dec 2026" in page and "A Plumber" in page and "£85.00" in page and "Completed (1)" in page and "Open (0)" in page
+    assert "Leaking tap" in client.get(f"/units/{uid}").data.decode()
+    assert b"A Plumber" in client.get("/maintenance?show=all&format=csv").data
+    client.post("/maintenance", data={"id": jid, "action": "delete"})
+    with app.app_context():
+        assert Job.query.count() == 0
+
+
+def test_jobs_from_asana_are_placed_and_keep_what_is_entered_here(app, client, monkeypatch):
+    from app import asana
+    with app.app_context():
+        site = Site.query.one()
+        site.aliases = "TH, Test Hse"
+        other = Site(name="Other Court, Town")
+        db.session.add(other)
+        db.session.flush()
+        db.session.add_all([Unit(site_id=other.id, name="Flat 1 Other Court"), Unit(site_id=other.id, name="Flat 11 Other Court")])
+        db.session.commit()
+        uid = Unit.query.filter_by(name="Flat 1, Test House").one().id
+        assert sv.match_place("Roof leak Flat 1 TH")[1].id == uid and sv.match_place("flat 1 other court boiler")[1].name == "Flat 1 Other Court"
+        assert sv.match_place("Flat 1 black mould") == (None, None)  # no site named, so it is not guessed
+        assert sv.match_place("Other Court gutters")[1] is None and sv.match_place("Other Court gutters")[0].name == "Other Court, Town"
+        assert sv.match_place("Bath in flat 7 TH")[1] is None  # no such flat
+        assert sv.match_place("Room 1 Other Court door")[1] is None and sv.match_place("Test Hse fence")[1].id == uid  # a room number is not taken for a flat; a one-unit site needs no number
+    tasks = [{"gid": "101", "name": "Roof leak Flat 1 TH", "notes": "Water through ceiling", "completed": False, "created_at": "2026-12-07T10:00:00.000Z", "due_on": "2026-12-18",
+              "assignee": {"name": "Pat"}, "memberships": [{"section": {"name": "Urgent"}}], "permalink_url": "https://app.asana.com/0/1/101"},
+             {"gid": "102", "name": "Shower leak", "completed": True, "completed_at": "2026-12-14T09:00:00.000Z", "created_at": "2026-12-11T10:00:00.000Z", "memberships": [{"section": {"name": "Completed"}}]},
+             {"gid": "103", "name": "auto-response", "completed": False, "created_at": "2026-12-10T10:00:00.000Z", "memberships": [{"section": {"name": "RULES"}}]}]
+    monkeypatch.setattr(asana, "fetch_tasks", lambda: tasks)
+    assert b"ASANA_TOKEN" in client.get("/maintenance").data  # not set up yet: the page says how
+    monkeypatch.setenv("ASANA_TOKEN", "x")
+    monkeypatch.setenv("ASANA_PROJECT", "1")
+    page = client.get("/maintenance?show=all").data.decode()  # opening the page refreshes from Asana
+    assert "Roof leak Flat 1 TH" in page and "Shower leak" in page and "auto-response" not in page and "Refresh from Asana" in page and "Not placed" in page
+    with app.app_context():
+        j = Job.query.filter_by(source_key="101").one()
+        assert (j.unit_id, j.priority, j.status, j.due, j.assignee) == (uid, "urgent", "open", dt.date(2026, 12, 18), "Pat")
+        assert Job.query.filter_by(source_key="102").one().completed == dt.date(2026, 12, 14) and Job.query.count() == 2
+        jid = j.id
+    client.post("/maintenance", data={"id": jid, "title": "Changed here", "status": "done", "unit_id": uid, "contractor": "A Roofer", "cost": "250.00", "notes": "Tile replaced"})
+    tasks[0].update(name="Roof leak Flat 1 TH (revisit)", completed=True, completed_at="2026-12-20T09:00:00.000Z")
+    client.post("/maintenance", data={"action": "sync"})
+    with app.app_context():
+        j = db.session.get(Job, jid)
+        assert (j.title, j.status, j.completed, j.contractor, j.notes, j.unit_id) == ("Roof leak Flat 1 TH (revisit)", "done", dt.date(2026, 12, 20), "A Roofer", "Tile replaced", uid)
+        assert sv.money(j.cost) == Decimal("250.00") and Job.query.count() == 2
+    monkeypatch.setattr(asana, "fetch_tasks", lambda: (_ for _ in ()).throw(OSError("offline")))
+    assert b"Asana could not be reached" in client.post("/maintenance", data={"action": "sync"}, follow_redirects=True).data
+    with app.app_context():
+        assert Job.query.count() == 2  # a failed refresh loses nothing
+    assert app.test_client().post("/tasks/sync-jobs").status_code == 403
+
+
+def test_maintenance_file_loads_jobs_and_site_short_names(app, client):
+    payload = {"format": "gain-maintenance-1", "sites": [{"name": "Test House", "aliases": "TH"}],
+               "jobs": [{"key": "a1", "title": "Blocked gulley flat 1 TH", "priority": "routine", "status": "open", "reported": "2026-11-16", "link": "https://app.asana.com/0/1/a1"},
+                        {"key": "a2", "title": "Whole building alarm", "site": "Test House", "priority": "emergency"}, {"key": "", "title": "ignored"}]}
+    for _ in range(2):  # loading twice adds nothing twice
+        r = client.post("/settings", data={"action": "import", "file": (io.BytesIO(json.dumps(payload).encode()), "m.json")}, content_type="multipart/form-data", follow_redirects=True)
+    assert b"Repair jobs updated: 0 added, 2 updated" in r.data
+    with app.app_context():
+        assert Job.query.count() == 2 and Job.query.filter_by(source_key="a1").one().unit.name == "Flat 1, Test House" and Site.query.one().aliases == "TH"
+        assert Job.query.filter_by(source_key="a2").one().site.name == "Test House"
+    client.post("/settings", data={"action": "aliases", f"alias_1": "TH, Testy"})
+    assert b'value="TH, Testy"' in client.get("/settings").data

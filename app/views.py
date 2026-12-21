@@ -13,9 +13,10 @@ from flask_wtf.csrf import generate_csrf
 from markupsafe import Markup
 from werkzeug.security import check_password_hash
 
+from . import asana
 from . import backup as bk
 from . import services as sv
-from .models import (Audit, BankAccount, Charge, ComplianceItem, Contact, Document, Payment, Site, Tenancy,
+from .models import (Audit, BankAccount, Charge, ComplianceItem, Contact, Document, Job, Payment, Site, Tenancy,
                      Unit, User, db)
 
 bp = Blueprint("main", __name__)
@@ -26,7 +27,9 @@ def register_filters(app):
     app.jinja_env.filters["d"] = lambda v: v.strftime("%d %b %Y") if v else ""
     app.jinja_env.filters["ttype"] = lambda v: sv.TENANCY_TYPES.get(v, v or "")
     app.jinja_env.filters["ucat"] = lambda v: sv.UNIT_CATEGORIES.get(v or "long_let", v)
+    app.jinja_env.filters["jprio"] = lambda v: sv.JOB_PRIORITIES.get(v or "routine", v)
     app.jinja_env.globals["unit_categories"] = sv.UNIT_CATEGORIES
+    app.jinja_env.globals["job_priorities"] = sv.JOB_PRIORITIES
     app.jinja_env.globals["today"] = sv.today
     app.jinja_env.globals["csrf"] = lambda: Markup('<input type="hidden" name="csrf_token" value="%s">') % generate_csrf()
 
@@ -130,13 +133,11 @@ def dashboard():
               "overdue": sum((p["overdue"] for p in pos.values()), sv.D0), "roll": tot("roll"),
               "owing": sum(1 for p in pos.values() if p["out"] > 0), "settled": sum(1 for t in current if not pos.get(t.id) or pos[t.id]["out"] <= 0), "tenancies": len(current)}
     worst = sorted([(t, pos[t.id]) for t in Tenancy.query.all() if pos.get(t.id) and pos[t.id]["overdue"] > 0], key=lambda r: -r[1]["days"])[:8]
-    return render_template("dashboard.html", totals=totals, by_site=rows, expiring=expiring, worst=worst, on=on, empty=not units, short_lets=sv.short_let_groups(on))
+    return render_template("dashboard.html", totals=totals, by_site=rows, expiring=expiring, worst=worst, on=on, empty=not units, short_lets=sv.short_let_groups(on),
+                           voids=sv.voids(on), jobs=sv.job_counts(Job.query.all(), on))
 
 
-def _monthly(t):
-    amt, every = sv.money(t.rent_amount), Decimal(t.rent_every or 1)
-    factor = {"week": Decimal(52) / Decimal(12), "year": Decimal(1) / Decimal(12)}.get(t.rent_period, Decimal(1))
-    return (amt * factor / every).quantize(Decimal("0.01"))
+_monthly = sv.monthly_rent
 
 
 # ---------------------------------------------------------------- units
@@ -164,6 +165,12 @@ def units():
 @bp.route("/units/<int:uid>", methods=["GET", "POST"])
 def unit(uid):
     u = db.get_or_404(Unit, uid)
+    if request.method == "POST" and request.form.get("action") == "void_note":
+        u.void_note = request.form.get("void_note", "").strip()[:200] or None
+        sv.audit("void note saved", f"{u.name}: {u.void_note or 'cleared'}")
+        db.session.commit()
+        flash("Saved.", "ok")
+        return redirect(url_for("main.tenancies", show="voids") if request.form.get("back") == "voids" else url_for("main.unit", uid=u.id))
     if request.method == "POST":
         name, site_name, cat = request.form.get("name", "").strip(), request.form.get("site", "").strip(), request.form.get("category")
         if not name or not site_name or cat not in sv.UNIT_CATEGORIES:
@@ -178,7 +185,8 @@ def unit(uid):
             flash("Saved.", "ok")
         return redirect(url_for("main.unit", uid=u.id))
     items = ComplianceItem.query.filter((ComplianceItem.unit_id == u.id) | ((ComplianceItem.site_id == u.site_id) & ComplianceItem.unit_id.is_(None))).order_by(ComplianceItem.expiry_date).all()
-    return render_template("unit.html", u=u, items=items, pos=sv.positions(), on=sv.today(), sites=Site.query.order_by(Site.name).all())
+    jobs = Job.query.filter((Job.unit_id == u.id) | ((Job.site_id == u.site_id) & Job.unit_id.is_(None))).order_by(Job.status.desc(), Job.reported.desc()).all()
+    return render_template("unit.html", u=u, items=items, pos=sv.positions(), on=sv.today(), sites=Site.query.order_by(Site.name).all(), jobs=jobs)
 
 
 # ---------------------------------------------------------------- tenancies
@@ -215,11 +223,15 @@ def tenancies():
     found = [t for t in Tenancy.query.all() if hit(t)] if words else Tenancy.query.all()
     pos, on = sv.positions(), sv.today()
     owes = lambda t: bool(pos.get(t.id)) and pos[t.id]["out"] > 0
+    v = sv.voids(on)
+    if words:  # the same search narrows the voids view, by unit and site only
+        near = lambda u: all(w in f"{u.name} {u.site.name}".lower() for w in words)
+        v["vacant"], v["leaving"] = [x for x in v["vacant"] if near(x["unit"])], [t for t in v["leaving"] if t in found]
     counts = {"current": sum(t.status == "current" for t in found), "owing": sum(owes(t) for t in found), "notice": sum(bool(t.notice_served) for t in found),
-              "ended": sum(t.status == "ended" for t in found), "all": len(found)}
+              "ended": sum(t.status == "ended" for t in found), "all": len(found), "voids": len(v["vacant"])}
     pick = {"all": lambda t: True, "owing": owes, "notice": lambda t: bool(t.notice_served)}.get(show, lambda t: t.status == show)
     rows = sorted([t for t in found if pick(t)], key=lambda t: (t.notice_expires, t.unit.name) if show == "notice" else (t.unit.site.name, t.unit.name))
-    return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip, find=find, counts=counts,
+    return render_template("tenancies.html", rows=rows, pos=pos, on=on, show=show, chip=_status_chip, find=find, counts=counts, voids=v, monthly=_monthly,
                            units=Unit.query.filter_by(archived=False).order_by(Unit.name).all(), contacts=Contact.query.filter_by(archived=False).order_by(Contact.display_name).all())
 
 
@@ -294,6 +306,19 @@ def tenancy_update(tid):
             t.notice_served, t.notice_expires, t.notice_detail = served, expires, request.form.get("detail", "").strip()[:200] or None
             sv.audit("notice recorded", f"{t.unit.name}: served {served}, expires {expires}")
             flash("Notice recorded.", "ok")
+    elif action == "leaving":
+        if request.form.get("clear"):
+            t.leaving_on = t.leaving_note = None
+            sv.audit("tenant leaving cleared", t.unit.name)
+            flash("Removed.", "ok")
+        else:
+            when, note = sv.parse_date(request.form.get("leaving_on")), request.form.get("leaving_note", "").strip()[:200] or None
+            if not when and not note:
+                flash("Enter the date the tenant expects to leave, or a note if the date is not known yet.", "bad")
+            else:
+                t.leaving_on, t.leaving_note = when, note
+                sv.audit("tenant leaving recorded", f"{t.unit.name}: {when or 'date not known'}")
+                flash("Recorded. The tenancy now shows under Voids as leaving.", "ok")
     elif action == "checks":
         t.deposit_protected, t.right_to_rent_checked, t.agreement_signed = (bool(request.form.get(k)) for k in ("deposit_protected", "right_to_rent_checked", "agreement_signed"))
         t.deposit_amount = _amount("deposit_amount") or None
@@ -507,6 +532,83 @@ def compliance():
                            site_id=site_id, show=show, counts=counts, editing=editing)
 
 
+# ---------------------------------------------------------------- repairs and maintenance
+
+def _sync_jobs(quiet=False):
+    """Refresh from Asana. A failure never loses what is already held."""
+    try:
+        r = asana.sync()
+        db.session.commit()
+        if not quiet:
+            flash(f"Refreshed from Asana: {r['added']} new, {r['updated']} updated.", "ok")
+    except Exception as e:  # noqa: BLE001
+        db.session.rollback()
+        sv.set_setting("last_job_sync", sv.now_text())  # wait before trying again
+        db.session.commit()
+        flash(f"Asana could not be reached, so the jobs below are as last refreshed. {e}", "bad")
+
+
+@bp.route("/maintenance", methods=["GET", "POST"])
+def maintenance():
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "sync":
+            if asana.ready():
+                _sync_jobs()
+            return redirect(url_for("main.maintenance"))
+        job = db.session.get(Job, request.form.get("id", type=int) or 0)
+        if action == "delete" and job and not job.source_key:
+            sv.audit("repair job deleted", job.title)
+            db.session.delete(job)
+            db.session.commit()
+            flash("Job deleted.", "ok")
+            return redirect(url_for("main.maintenance"))
+        job = job or Job(reported=sv.today())
+        unit = db.session.get(Unit, request.form.get("unit_id", type=int) or 0)
+        site = unit.site if unit else db.session.get(Site, request.form.get("site_id", type=int) or 0)
+        job.unit_id, job.site_id = unit.id if unit else None, site.id if site else None
+        job.contractor, job.notes = request.form.get("contractor", "").strip()[:200] or None, request.form.get("notes", "").strip() or None
+        job.cost = _amount("cost") or None
+        if not job.source_key:  # a job that came from Asana keeps the title, priority, dates and status Asana gives it
+            title = request.form.get("title", "").strip()[:300]
+            if not title:
+                flash("Enter what the job is.", "bad")
+                return redirect(url_for("main.maintenance"))
+            job.title, job.detail = title, request.form.get("detail", "").strip() or None
+            job.priority = request.form.get("priority") if request.form.get("priority") in sv.JOB_PRIORITIES else "routine"
+            job.reported, job.due = sv.parse_date(request.form.get("reported")) or job.reported or sv.today(), sv.parse_date(request.form.get("due"))
+            job.assignee = request.form.get("assignee", "").strip()[:100] or None
+            job.status = "done" if request.form.get("status") == "done" else "open"
+            job.completed = (sv.parse_date(request.form.get("completed")) or job.completed or sv.today()) if job.status == "done" else None
+        db.session.add(job)
+        sv.audit("repair job saved", job.title)
+        db.session.commit()
+        flash("Saved.", "ok")
+        return redirect(url_for("main.maintenance", show=request.form.get("show") or None))
+    on = sv.today()
+    last = sv.get_setting("last_job_sync")
+    if asana.ready() and (not last or (dt.datetime.utcnow() - dt.datetime.strptime(last, "%Y-%m-%d %H:%M")).total_seconds() > 1800):
+        _sync_jobs(quiet=True)
+        last = sv.get_setting("last_job_sync")
+    site_id, show = request.args.get("site", type=int), request.args.get("show", "open")
+    every = [j for j in Job.query.all() if not site_id or j.site_id == site_id]
+    counts = sv.job_counts(every, on)
+    pick = {"open": lambda j: j.status != "done", "overdue": lambda j: j.status != "done" and j.due and j.due < on, "done": lambda j: j.status == "done",
+            "unplaced": lambda j: j.status != "done" and not j.site_id}.get(show, lambda j: True)
+    rank = {"emergency": 0, "urgent": 1, "routine": 2}
+    rows = sorted([j for j in every if pick(j)], key=lambda j: (j.status == "done", rank.get(j.priority, 2), j.due or dt.date.max, j.title.lower()) if show != "done"
+                  else (-(j.completed or dt.date.min).toordinal(), j.title.lower()))
+    year = sum((sv.money(j.cost) for j in every if j.cost and (j.completed or j.reported or on).year == on.year), sv.D0)
+    nat = lambda u: (u.site.name, [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", u.name)])
+    if request.args.get("format") == "csv":
+        return _csv("repairs.csv", ["Priority", "Status", "Site", "Unit", "Job", "Reported", "Due", "Completed", "With", "Contractor", "Cost", "Link"],
+                    [[sv.JOB_PRIORITIES.get(j.priority, ""), "Completed" if j.status == "done" else "Open", j.site.name if j.site else "", j.unit.name if j.unit else "", j.title, j.reported or "", j.due or "",
+                      j.completed or "", j.assignee or "", j.contractor or "", j.cost if j.cost is not None else "", j.link or ""] for j in rows])
+    return render_template("maintenance.html", rows=rows, counts=counts, show=show, site_id=site_id, on=on, sites=Site.query.order_by(Site.name).all(), units=sorted(Unit.query.filter_by(archived=False).all(), key=nat),
+                           editing=db.session.get(Job, request.args.get("edit", type=int) or 0), asana_ready=asana.ready(), last_sync=last, year=year,
+                           from_asana=any(j.source_key for j in every))
+
+
 # ---------------------------------------------------------------- reports
 
 @bp.get("/reports")
@@ -578,6 +680,10 @@ def settings():
                         r = sv.import_compliance(payload)
                         db.session.commit()
                         flash(f"Compliance updated: {r['added']} added, {r['updated']} updated, {r['skipped']} skipped.", "ok")
+                    elif isinstance(payload, dict) and payload.get("format") == "gain-maintenance-1":
+                        r = sv.import_jobs(payload)
+                        db.session.commit()
+                        flash(f"Repair jobs updated: {r['added']} added, {r['updated']} updated.", "ok")
                     elif isinstance(payload, dict) and payload.get("format") == "property-crm-import-1":
                         counts = sv.import_payload(payload)
                         db.session.commit()
@@ -605,15 +711,21 @@ def settings():
             bk.disconnect()
             db.session.commit()
             flash("Dropbox disconnected. Backups will stop until it is connected again.", "ok")
+        elif action == "aliases":
+            for site in Site.query.all():
+                site.aliases = request.form.get(f"alias_{site.id}", "").strip()[:200] or None
+            sv.audit("site short names saved")
+            db.session.commit()
+            flash("Saved.", "ok")
         elif action == "raise":
             made = sv.raise_due_charges()
             db.session.commit()
             flash(f"{len(made)} rent charge(s) raised.", "ok")
         return redirect(url_for("main.settings"))
     counts = {"Units": Unit.query.count(), "Tenancies": Tenancy.query.count(), "Contacts": Contact.query.count(), "Charges": Charge.query.count(), "Payments": Payment.query.count(),
-              "Compliance items": ComplianceItem.query.count(), "Documents indexed": Document.query.count()}
+              "Compliance items": ComplianceItem.query.count(), "Repair jobs": Job.query.count(), "Documents indexed": Document.query.count()}
     return render_template("settings.html", counts=counts, auto=sv.get_setting("auto_charge", "on") == "on", last_run=sv.get_setting("last_charge_run"), signoff=sv.get_setting("email_signoff", "Lettings team"),
-                           log=Audit.query.order_by(Audit.at.desc()).limit(100).all(), dropbox_ready=bk.dropbox_ready(), dropbox_connected=bk.dropbox_connected(),
+                           log=Audit.query.order_by(Audit.at.desc()).limit(100).all(), sites=Site.query.order_by(Site.name).all(), dropbox_ready=bk.dropbox_ready(), dropbox_connected=bk.dropbox_connected(),
                            last_backup=sv.get_setting("last_backup"), backup_error=sv.get_setting("backup_error"), callback=url_for("main.dropbox_callback", _external=True, _scheme="https"))
 
 

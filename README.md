@@ -17,6 +17,8 @@ This is a first working version for testing. It is not yet a finished product.
 | Arrears | A pack of every overdue tenancy with a drafted, polite email to copy. The app never sends email |
 | Short lets | Units let by the night are grouped per site and their income is recorded against the group |
 | Compliance | Certificates and insurance with expiry dates, and a per-unit view of what is held |
+| Maintenance | Repair jobs by priority, site and unit, with contractor, cost and notes. Jobs can be added by hand, loaded from a file, or kept in step with an Asana project |
+| Voids | Empty units with days vacant and rent lost, and tenants who have said they are leaving |
 | Reports | Aged receivables and rent roll, on screen and as CSV |
 | Documents | A searchable index of documents held elsewhere. Files are not stored in the app |
 | Activity log | Who changed what and when |
@@ -65,6 +67,10 @@ python tools/lv_to_import.py LV-export-data.json crm-import-one-site.json --site
 The first command converts everything; the second keeps one site for a smaller trial. `sites.json` is an optional list
 of `["text found in the address", "site name"]` pairs that groups units into sites; keep it with the data, not in the
 repository. Importing the same file again updates records and does not duplicate them.
+
+## Repair jobs from Asana
+
+Set `ASANA_TOKEN` (an Asana personal access token) and `ASANA_PROJECT` (the project id) on the service. The Maintenance page then refreshes from that project when it is opened, at most every 30 minutes, and `POST /tasks/sync-jobs` with the `X-Task-Token` header does the same for a scheduled job. The link is read only: nothing is written to Asana. Asana stays in charge of each job's title, priority (taken from its section), dates and status; where the job is, the contractor, the cost and notes are kept in this app. Tasks in a section called RULES are skipped. Jobs are placed against a site and unit from the short names for sites entered under Settings.
 
 ## Automatic rent charges
 

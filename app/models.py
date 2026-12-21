@@ -25,6 +25,7 @@ class Site(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), unique=True, nullable=False)
     no_gas = db.Column(db.Boolean, default=False)  # no gas supply to any unit, so no gas safety certificate is needed
+    aliases = db.Column(db.String(200))  # short names people use for the site, comma separated; used to match repair jobs to it
     units = db.relationship("Unit", back_populates="site", order_by="Unit.name")
 
 
@@ -38,6 +39,7 @@ class Unit(db.Model):
     lettable = db.Column(db.Boolean, default=True, nullable=False)  # superseded by category; kept for old databases
     category = db.Column(db.String(20), default="long_let")  # long_let | short_let | commercial | not_let
     archived = db.Column(db.Boolean, default=False, nullable=False)
+    void_note = db.Column(db.String(200))  # while the unit is empty: where it stands, for example "on the market with an agent"
     site = db.relationship("Site", back_populates="units")
     tenancies = db.relationship("Tenancy", back_populates="unit", order_by="Tenancy.start_date.desc()")
 
@@ -90,6 +92,8 @@ class Tenancy(db.Model):
     notice_served = db.Column(db.Date)  # a notice given to the tenant, for example for rent arrears
     notice_expires = db.Column(db.Date)
     notice_detail = db.Column(db.String(200))
+    leaving_on = db.Column(db.Date)  # the tenant has said they are leaving: the date they expect to go
+    leaving_note = db.Column(db.String(200))
     unit = db.relationship("Unit", back_populates="tenancies")
     tenants = db.relationship("Contact", secondary=tenancy_tenants, back_populates="tenancies")
     charges = db.relationship("Charge", back_populates="tenancy")
@@ -192,6 +196,28 @@ class ComplianceItem(db.Model):
     notes = db.Column(db.Text)
     link = db.Column(db.String(900))  # where the document itself is kept, for example its Dropbox address; the file is not stored here
     archived = db.Column(db.Boolean, default=False, nullable=False)
+    site = db.relationship("Site")
+    unit = db.relationship("Unit")
+
+
+class Job(db.Model):
+    """A repair or maintenance job. Jobs can be added here or brought in from an Asana project, which then stays in charge of their title, priority, dates and status."""
+    id = db.Column(db.Integer, primary_key=True)
+    source_key = db.Column(db.String(60), unique=True)  # the Asana task id when the job came from Asana
+    title = db.Column(db.String(300), nullable=False)
+    detail = db.Column(db.Text)
+    site_id = db.Column(db.Integer, db.ForeignKey("site.id"))
+    unit_id = db.Column(db.Integer, db.ForeignKey("unit.id"))
+    priority = db.Column(db.String(20), default="routine")  # emergency | urgent | routine
+    status = db.Column(db.String(20), default="open")  # open | done
+    reported = db.Column(db.Date)
+    due = db.Column(db.Date)
+    completed = db.Column(db.Date)
+    assignee = db.Column(db.String(100))
+    contractor = db.Column(db.String(200))
+    cost = db.Column(Money)
+    link = db.Column(db.String(900))  # where the job is tracked outside this app, for example its Asana task
+    notes = db.Column(db.Text)
     site = db.relationship("Site")
     unit = db.relationship("Unit")
 

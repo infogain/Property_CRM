@@ -25,6 +25,12 @@
     <div><label for="ne">Date notice expires</label><input id="ne" name="expires" type="date" value="{{ t.notice_expires.isoformat() if t.notice_expires }}"></div>
     <div><label for="nd">Notice and grounds</label><input id="nd" name="detail" maxlength="200" placeholder="For example Form 3A, rent arrears" value="{{ t.notice_detail or '' }}"></div>
     <button class="sec">Save notice</button>{% if t.notice_served %}<button class="sec" name="clear" value="1">Remove notice</button>{% endif %}</form></details>
+  {% if t.status == 'current' %}<details {{ 'open' if t.leaving_on or t.leaving_note }}><summary>Tenant is leaving{% if t.leaving_on %}: {{ t.leaving_on|d }}{% elif t.leaving_note %}: date not known{% endif %}</summary>
+    <form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}" class="form">{{ csrf() }}<input type="hidden" name="action" value="leaving">
+    <div><label for="lo">Date they expect to leave</label><input id="lo" name="leaving_on" type="date" value="{{ t.leaving_on.isoformat() if t.leaving_on }}"></div>
+    <div><label for="ln">Note, for example re-let agreed</label><input id="ln" name="leaving_note" maxlength="200" value="{{ t.leaving_note or '' }}"></div>
+    <button class="sec">Save</button>{% if t.leaving_on or t.leaving_note %}<button class="sec" name="clear" value="1">Remove</button>{% endif %}</form>
+    <p class="small mut gap">This is for a tenant's own notice. It lists the tenancy under Voids as leaving. End the tenancy below once they have gone.</p></details>{% endif %}
   <details><summary>Checks, deposit and notes</summary><form method="post" action="{{ url_for('main.tenancy_update', tid=t.id) }}">{{ csrf() }}<input type="hidden" name="action" value="checks">
     <p><label class="inline"><input type="checkbox" name="agreement_signed" {{ 'checked' if t.agreement_signed }}> Agreement signed</label><label class="inline"><input type="checkbox" name="deposit_protected" {{ 'checked' if t.deposit_protected }}> Deposit protected</label>
     <label class="inline"><input type="checkbox" name="right_to_rent_checked" {{ 'checked' if t.right_to_rent_checked }}> Right to rent checked</label><label class="inline"><input type="checkbox" name="auto_charge" {{ 'checked' if t.auto_charge }}> Raise rent automatically</label></p>

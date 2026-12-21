@@ -25,6 +25,10 @@ services:
         sync: false
       - key: DROPBOX_APP_SECRET
         sync: false
+      - key: ASANA_TOKEN
+        sync: false
+      - key: ASANA_PROJECT
+        sync: false
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD

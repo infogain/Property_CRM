@@ -8,13 +8,16 @@ from dateutil.relativedelta import relativedelta
 from flask import g
 from sqlalchemy import func
 
-from .models import (Allocation, Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Payment,
+from .models import (Allocation, Audit, BankAccount, BankLine, Charge, ComplianceItem, Contact, Document, Job, Payment,
                      Setting, ShortLetIncome, Site, Tenancy, Unit, db)
 
 D0 = Decimal("0.00")
 UNIT_CATEGORIES = {"long_let": "Long let", "short_let": "Short let", "commercial": "Commercial", "not_let": "Not for letting"}
 TENANCY_TYPES = {"ast": "Assured shorthold", "apt": "Assured periodic", "assured": "Assured", "non_assured": "Non-assured",
                  "licence": "Licence", "commercial_lease": "Commercial lease"}
+JOB_PRIORITIES = {"emergency": "Emergency", "urgent": "Urgent", "routine": "Remedial repair"}
+JOB_SKIP_SECTIONS = {"rules"}  # sections of the Asana project that hold notes, not jobs
+UNIT_WORDS = r"(?:flat|apartment|apt|unit|suite)"
 
 
 def money(v):
@@ -23,6 +26,10 @@ def money(v):
 
 def today():
     return dt.date.today()
+
+
+def now_text():
+    return dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M")
 
 
 def parse_date(s):
@@ -360,6 +367,102 @@ def import_compliance(p):
             old.archived = True
     audit("compliance updated from file", f"{added} added, {updated} updated, {skipped} skipped")
     return {"added": added, "updated": updated, "skipped": skipped}
+
+
+# ---------------------------------------------------------------- voids
+
+def monthly_rent(t):
+    amt, every = money(t.rent_amount), Decimal(t.rent_every or 1)
+    factor = {"week": Decimal(52) / Decimal(12), "year": Decimal(1) / Decimal(12)}.get(t.rent_period, Decimal(1))
+    return (amt * factor / every).quantize(Decimal("0.01"))
+
+
+def voids(on=None):
+    """Empty units and tenants who have said they are leaving. Short lets and units not for letting are never voids."""
+    on = on or today()
+    vacant = []
+    for u in Unit.query.filter_by(archived=False).all():
+        if (u.category or "long_let") not in ("long_let", "commercial") or u.current_tenancy:
+            continue
+        ended = [t for t in u.tenancies if t.status == "ended" and t.end_date]
+        last = max(ended, key=lambda t: t.end_date) if ended else None
+        days = max((on - last.end_date).days, 0) if last else None
+        rent = monthly_rent(last) if last and last.rent_amount else None
+        lost = (rent * Decimal(12) / Decimal(365) * days).quantize(Decimal("0.01")) if rent is not None and days is not None else None
+        vacant.append({"unit": u, "last": last, "since": last.end_date if last else None, "days": days, "rent": rent, "lost": lost})
+    vacant.sort(key=lambda v: (-(v["days"] if v["days"] is not None else 10 ** 6), v["unit"].site.name, v["unit"].name))
+    leaving = sorted([t for t in Tenancy.query.filter_by(status="current").all() if t.leaving_on or t.leaving_note], key=lambda t: (t.leaving_on or dt.date.max, t.unit.name))
+    return {"vacant": vacant, "leaving": leaving, "rent": sum((v["rent"] or D0 for v in vacant), D0), "lost": sum((v["lost"] or D0 for v in vacant), D0),
+            "longest": max((v["days"] or 0 for v in vacant), default=0), "at_risk": sum((monthly_rent(t) for t in leaving if t.rent_amount), D0)}
+
+
+# ---------------------------------------------------------------- repairs and maintenance
+
+def match_place(text):
+    """Work out which site and unit a job title is about, from the sites' short names and a flat or room number. Returns (site, unit); either may be None."""
+    low = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
+    best, tie = None, False
+    for site in Site.query.all():
+        names = [site.name.split(",")[0]] + (site.aliases or "").split(",")
+        hit = max((len(n.strip()) for n in names if n.strip() and re.search(rf"(?<![a-z0-9]){re.escape(n.strip().lower())}(?![a-z0-9])", low)), default=0)
+        if hit and (not best or hit > best[0]):
+            best, tie = (hit, site), False
+        elif hit and best and hit == best[0]:
+            tie = True
+    site = best[1] if best and not tie else None
+    number = re.search(rf"\b{UNIT_WORDS}\s*(\d+[a-z]?)\b", low)
+    if site and not number:  # a site with a single unit needs no flat number
+        units = [u for u in site.units if not u.archived]
+        return site, (units[0] if len(units) == 1 else None)
+    if not site:
+        return None, None
+    units = [u for u in site.units if not u.archived and re.match(rf"\s*{UNIT_WORDS}\s*{number.group(1)}\b", u.name.lower())]
+    return site, (units[0] if len(units) == 1 else None)
+
+
+def import_jobs(p, source="file"):
+    """Add or update repair jobs from a 'gain-maintenance-1' file or from Asana. Jobs are matched on their key, so loading again is safe.
+
+    The source stays in charge of title, detail, priority, dates, status and who it is with. Where, contractor, cost and notes belong to this app and are never overwritten."""
+    if p.get("format") != "gain-maintenance-1":
+        raise ValueError("This is not a maintenance file.")
+    for s in p.get("sites", []):
+        site = Site.query.filter_by(name=s.get("name")).first()
+        if site and "aliases" in s:
+            site.aliases = (s["aliases"] or "")[:200] or None
+    db.session.flush()
+    added = updated = 0
+    for j in p.get("jobs", []):
+        key, title = str(j.get("key") or "").strip()[:60], (j.get("title") or "").strip()[:300]
+        if not key or not title:
+            continue
+        job = Job.query.filter_by(source_key=key).first()
+        if not job:
+            job = Job(source_key=key)
+            db.session.add(job)
+            added += 1
+        else:
+            updated += 1
+        job.title, job.detail = title, (j.get("detail") or "")[:6000] or None
+        job.priority = j.get("priority") if j.get("priority") in JOB_PRIORITIES else "routine"
+        job.status = "done" if j.get("status") == "done" else "open"
+        job.reported, job.due, job.completed = parse_date(j.get("reported")), parse_date(j.get("due")), parse_date(j.get("completed")) if job.status == "done" else None
+        job.assignee, job.link = (j.get("assignee") or "")[:100] or None, clean_link(j.get("link"))
+        if not job.site_id and not job.unit_id:  # only place a job that nobody has placed by hand
+            unit = Unit.query.filter_by(lv_id=j["unit"]).first() if j.get("unit") else None
+            site = unit.site if unit else (Site.query.filter_by(name=j["site"]).first() if j.get("site") else None)
+            if not site:
+                site, unit = match_place(title)
+            job.site_id, job.unit_id = site.id if site else None, unit.id if unit else None
+    audit("repair jobs updated from " + source, f"{added} added, {updated} updated")
+    return {"added": added, "updated": updated}
+
+
+def job_counts(jobs, on=None):
+    on = on or today()
+    live = [j for j in jobs if j.status != "done"]
+    return {"open": len(live), "overdue": sum(1 for j in live if j.due and j.due < on), "urgent": sum(1 for j in live if j.priority in ("emergency", "urgent")),
+            "done": len(jobs) - len(live), "all": len(jobs), "unplaced": sum(1 for j in live if not j.site_id)}
 
 
 def import_payload(p):

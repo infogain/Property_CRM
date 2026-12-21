@@ -6,6 +6,8 @@
   <div class="kpi"><div class="l">Monthly rent roll</div><div class="v">{{ totals.roll|gbp }}</div><div class="s">Monthly equivalent</div></div>
   <div class="kpi"><div class="l">Outstanding</div><div class="v">{{ totals.out|gbp }}</div><div class="s">All unpaid charges</div></div>
   <div class="kpi"><div class="l">Of which overdue</div><div class="v {{ 'red' if totals.overdue > 0 }}">{{ totals.overdue|gbp }}</div><div class="s"><a href="{{ url_for('main.arrears') }}">Open arrears pack</a></div></div>
+  <div class="kpi"><div class="l">Vacant units</div><div class="v {{ 'red' if voids.vacant }}">{{ voids.vacant|length }}</div><div class="s">{{ voids.leaving|length }} tenant{{ 's' if voids.leaving|length != 1 }} leaving · <a href="{{ url_for('main.tenancies', show='voids') }}">See voids</a></div></div>
+  <div class="kpi"><div class="l">Open repairs</div><div class="v {{ 'red' if jobs.overdue }}">{{ jobs.open }}</div><div class="s">{{ jobs.overdue }} overdue · {{ jobs.urgent }} urgent · <a href="{{ url_for('main.maintenance') }}">See jobs</a></div></div>
   <div class="kpi"><div class="l">Tenancies owing</div><div class="v">{{ totals.owing }}</div><div class="s">{{ totals.settled }} current at £0.00 · <a href="{{ url_for('main.tenancies', show='owing') }}">See who owes</a></div></div>
 </div>
 <div class="grid2">

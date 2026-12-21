@@ -12,7 +12,7 @@ from werkzeug.security import generate_password_hash
 from .models import User, db
 
 csrf = CSRFProtect()
-PUBLIC_ENDPOINTS = {"main.login", "main.healthz", "static", "raise_charges_task", "backup_task"}
+PUBLIC_ENDPOINTS = {"main.login", "main.healthz", "static", "raise_charges_task", "backup_task", "sync_jobs_task"}
 
 
 def _database_url():
@@ -83,6 +83,24 @@ def create_app(test_config=None):
         made = services.raise_due_charges()
         db.session.commit()
         return jsonify(raised=len(made))
+
+    @app.post("/tasks/sync-jobs")
+    @csrf.exempt
+    def sync_jobs_task():
+        """For a scheduled job: POST with the X-Task-Token header to refresh repair jobs from Asana."""
+        from . import asana
+        token = os.environ.get("TASK_TOKEN")
+        if not token or not hmac.compare_digest(request.headers.get("X-Task-Token", ""), token):
+            return jsonify(error="forbidden"), 403
+        if not asana.ready():
+            return jsonify(error="Asana is not set up"), 400
+        try:
+            result = asana.sync()
+            db.session.commit()
+            return jsonify(result)
+        except Exception as e:  # noqa: BLE001
+            db.session.rollback()
+            return jsonify(error=str(e)), 502
 
     @app.post("/tasks/backup")
     @csrf.exempt
