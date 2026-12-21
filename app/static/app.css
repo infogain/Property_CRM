@@ -70,5 +70,6 @@ code{background:#eef1f4;border-radius:6px;padding:2px 6px;font-size:13px;word-br
 a.chip.linked{text-decoration:underline}
 details.flat{margin-top:0}.form.tight{gap:8px;margin-top:6px}.form.tight input,.form.tight select{max-width:150px}
 .gasform{margin:0 0 12px;gap:10px;font-size:14px}
-.note-in{min-width:210px}
+.form.tight input.note-in{max-width:none;width:270px}
+td.noprint .row{flex-wrap:nowrap;gap:8px}
 pre.detail{white-space:pre-wrap;font:inherit;font-size:13px;color:var(--mut);background:#f6f8fa;border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:260px;overflow:auto;margin:8px 0}
