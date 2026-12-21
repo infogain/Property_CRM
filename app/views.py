@@ -464,12 +464,23 @@ def reports():
 
 @bp.get("/documents")
 def documents():
-    q = request.args.get("q", "").strip()
+    q, kind = request.args.get("q", "").strip(), request.args.get("kind", "all")
     query = Document.query
     if q:
         like = f"%{q}%"
         query = query.filter(Document.name.ilike(like) | Document.folder.ilike(like))
-    return render_template("documents.html", rows=query.order_by(Document.folder, Document.name).limit(800).all(), q=q, total=Document.query.count())
+    if kind == "signed":
+        query = query.filter(Document.signed.is_(True))
+    groups = defaultdict(lambda: defaultdict(list))
+    shown = 0
+    for d in query.order_by(Document.folder, Document.name).all():
+        parts = [x.strip() for x in (d.folder or "").split("/") if x.strip()]
+        if parts and parts[0].lower() == "all files":
+            parts = parts[1:]
+        groups[parts[0] if parts else "Not filed"][" / ".join(parts[1:]) or "General"].append(d)
+        shown += 1
+    tidy = [(top, sum(len(v) for v in subs.values()), sorted(subs.items())) for top, subs in sorted(groups.items())]
+    return render_template("documents.html", groups=tidy, q=q, kind=kind, shown=shown, total=Document.query.count(), signed_total=Document.query.filter(Document.signed.is_(True)).count())
 
 
 # ---------------------------------------------------------------- admin

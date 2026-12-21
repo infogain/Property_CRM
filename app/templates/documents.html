@@ -1,7 +1,10 @@
 {% extends "base.html" %}{% block body %}
-<h1>Documents</h1><p class="sub">An index of {{ total }} document(s) held outside this system. Files themselves are not stored here; the location column says where each one is.</p>
-<div class="card noprint"><form method="get" class="row"><input name="q" value="{{ q }}" placeholder="Search name or folder" aria-label="Search documents"><button class="sec">Search</button></form></div>
-<div class="card"><div class="scroll"><table><thead><tr><th>Name</th><th>Folder</th><th>Created</th><th class="n">Size (KB)</th><th>Location</th></tr></thead><tbody>
-{% for d in rows %}<tr><td>{{ d.name }}{% if d.signed %} <span class="chip ok">Signed</span>{% endif %}</td><td>{{ d.folder or '' }}</td><td>{{ d.created|d }}</td><td class="n">{{ d.size_kb or '' }}</td><td class="small mut">{{ d.location or '' }}</td></tr>
-{% else %}<tr><td colspan="5" class="mut">None.</td></tr>{% endfor %}</tbody></table></div></div>
+<h1>Documents</h1><p class="sub">{{ total }} document(s) indexed, grouped by building and folder. The files themselves are held in Dropbox, not in GAIN.</p>
+<div class="card noprint"><form method="get" class="row"><input name="q" value="{{ q }}" placeholder="Search name or folder" aria-label="Search documents"><input type="hidden" name="kind" value="{{ kind }}"><button class="sec">Search</button>
+<span class="tabs flat"><a class="{{ 'on' if kind == 'all' }}" href="{{ url_for('main.documents', q=q) }}">All ({{ total }})</a><a class="{{ 'on' if kind == 'signed' }}" href="{{ url_for('main.documents', q=q, kind='signed') }}">Signed agreements ({{ signed_total }})</a></span></form>
+{% if q or kind != 'all' %}<p class="small mut gap">{{ shown }} match(es).</p>{% endif %}</div>
+{% for top, n, subs in groups %}<div class="card"><details {{ 'open' if q or kind != 'all' or groups|length == 1 }}><summary class="big">{{ top }} <span class="chip none">{{ n }}</span></summary>
+{% for sub, docs in subs %}<h3>{{ sub }} <span class="mut small">({{ docs|length }})</span></h3><div class="scroll"><table class="docs"><thead><tr><th>Name</th><th>Added</th><th class="n">Size</th></tr></thead><tbody>
+{% for d in docs %}<tr><td title="{{ d.location or '' }}">{{ d.name }}{% if d.signed %} <span class="chip ok">Signed</span>{% endif %}</td><td>{{ d.created|d }}</td><td class="n">{% if d.size_kb %}{{ '%.1f MB'|format(d.size_kb / 1024) if d.size_kb >= 1024 else d.size_kb ~ ' KB' }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% endfor %}
+</details></div>{% else %}<div class="card mut">No documents found.</div>{% endfor %}
 {% endblock %}

@@ -58,3 +58,7 @@ details{margin-top:10px}summary{cursor:pointer;font-weight:600;color:var(--slate
 select[multiple]{min-height:120px;min-width:260px}
 @media(max-width:900px){.grid2{grid-template-columns:1fr}main,header{padding-left:14px;padding-right:14px}}
 @media print{header,.noprint,.flash{display:none}main{padding:0;max-width:none}.card{border:0;padding:0}body{background:#fff}}
+summary.big{font-size:16.5px}
+h3{font-size:14px;margin:16px 0 4px;color:var(--slate)}
+table.docs td:first-child{width:70%}
+.tabs.flat{margin:0}
