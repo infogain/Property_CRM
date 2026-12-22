@@ -7,7 +7,7 @@ import pytest
 
 from app import create_app
 from app import services as sv
-from app.models import BankAccount, BankLine, Charge, Contact, Job, Payment, Site, Tenancy, Unit, User, db, ComplianceItem
+from app.models import BankAccount, BankLine, Charge, Contact, Job, Payment, Site, Tenancy, Unit, User, db, ComplianceItem, Audit
 from werkzeug.security import generate_password_hash
 
 PASSWORD = "correct horse battery"
@@ -481,3 +481,54 @@ def test_maintenance_file_loads_jobs_and_site_short_names(app, client):
         assert Job.query.filter_by(source_key="a2").one().site.name == "Test House"
     client.post("/settings", data={"action": "aliases", f"alias_1": "TH, Testy"})
     assert b'value="TH, Testy"' in client.get("/settings").data
+
+
+def test_a_payment_or_charge_made_in_error_can_be_reversed_or_deleted(app, client):
+    with app.app_context():
+        sv.raise_due_charges(dt.date(2026, 2, 28))
+        db.session.commit()
+        t = Tenancy.query.one()
+        first, second = sorted(t.charges, key=lambda c: c.date)[:2]
+        tid, c1, c2, rent = t.id, first.id, second.id, sv.money(first.amount)
+    # a receipt keyed in by mistake: 100 too much, so 100 sits on account
+    client.post(f"/charges/{c1}/receipt", data={"amount": str(rent + 100), "date": "2026-03-01"})
+    with app.app_context():
+        pid = Payment.query.one().id
+        assert sv.positions(dt.date(2026, 3, 2))[tid]["out"] == rent - 100  # the 100 went to the next charge
+    # reversing needs the tick box
+    r = client.post(f"/payments/{pid}/reverse", data={}, follow_redirects=True)
+    assert b"Tick the box" in r.data
+    with app.app_context():
+        assert Payment.query.count() == 1
+    r = client.post(f"/payments/{pid}/reverse", data={"confirm": "1"}, follow_redirects=True)
+    assert b"reversed" in r.data
+    with app.app_context():
+        assert Payment.query.count() == 0 and sv.positions(dt.date(2026, 3, 2))[tid]["out"] == rent * 2
+        assert Audit.query.filter_by(action="payment reversed").count() == 1
+    # money held on account can be reversed too, with no charge affected
+    client.post("/charges/on-account", data={"tenancy_id": tid, "amount": "75", "date": "2026-03-05"})
+    with app.app_context():
+        held = Payment.query.one()
+        assert sv.positions(dt.date(2026, 3, 6))[tid]["out"] == rent * 2 - 75
+        hid = held.id
+    client.post(f"/payments/{hid}/reverse", data={"confirm": "1"})
+    with app.app_context():
+        assert Payment.query.count() == 0
+    # a charge raised in error: its receipts are released and used on the other charge
+    client.post(f"/charges/{c2}/receipt", data={"amount": str(rent), "date": "2026-03-07"})
+    r = client.post(f"/charges/{c2}/delete", data={}, follow_redirects=True)
+    assert b"Tick the box" in r.data
+    r = client.post(f"/charges/{c2}/delete", data={"confirm": "1"}, follow_redirects=True)
+    assert b"deleted" in r.data and b"back as money on account" in r.data
+    with app.app_context():
+        assert db.session.get(Charge, c2) is None
+        p = sv.positions(dt.date(2026, 3, 8))[tid]
+        assert p["out"] == 0 and p["credit"] == 0  # the released money paid the first charge
+        assert Audit.query.filter_by(action="charge deleted").count() == 1
+    # the buttons show on the pages, and a next link cannot leave the site
+    assert b"Delete charge" in client.get("/charges?show=all").data
+    assert b"Reverse payment" in client.get("/payments").data
+    assert b"Reverse payment" in client.get(f"/tenancies/{tid}").data and b"Delete charge" in client.get(f"/tenancies/{tid}").data
+    r = client.post(f"/charges/{c1}/delete", data={"confirm": "1", "next": "https://evil.example/"})
+    assert r.status_code == 302 and "evil" not in r.headers["Location"]
+    assert client.post("/payments/999999/reverse", data={"confirm": "1"}).status_code == 404

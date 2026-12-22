@@ -119,7 +119,7 @@ def statement(tenancy):
     entries = []
     for c in tenancy.charges:
         entries.append({"date": c.date, "kind": "Charge", "ref": c.number or "", "detail": c.description or "", "charge": money(c.amount),
-                        "paid": None, "due": money(c.amount) - paid.get(c.id, D0), "sort": 0})
+                        "paid": None, "due": money(c.amount) - paid.get(c.id, D0), "sort": 0, "cid": c.id})
     per_payment = defaultdict(lambda: D0)
     info = {}
     q = (db.session.query(Payment, Allocation.amount).join(Allocation, Allocation.payment_id == Payment.id)
@@ -135,7 +135,7 @@ def statement(tenancy):
     for pid, amt in per_payment.items():
         pay = info[pid]
         entries.append({"date": pay.date, "kind": "Payment", "ref": pay.reference or "", "detail": pay.bank_account.name if pay.bank_account else (pay.method or ""),
-                        "charge": None, "paid": amt, "due": None, "sort": 1})
+                        "charge": None, "paid": amt, "due": None, "sort": 1, "pid": pid})
     entries.sort(key=lambda e: (e["date"], e["sort"]))
     bal = D0
     for e in entries:
@@ -186,6 +186,31 @@ def record_payment(tenancy, amount, date, reference="", account=None, method="ba
         left -= part
     audit("payment recorded", f"{amount} on {date} for tenancy {tenancy.id} ({tenancy.unit.name}); unallocated {left}")
     return pay, left
+
+
+def remove_charge(c):
+    """Delete a charge made in error. Money that had been set against it goes back to the tenancy as money on account, and is then used on any other unpaid charge."""
+    t = c.tenancy
+    freed = sum((money(a.amount) for a in c.allocations), D0)
+    what = f"{c.number or 'no number'} {c.description or ''} {money(c.amount)} due {c.date}, {t.unit.name if t else 'no tenancy'}"
+    db.session.delete(c)
+    db.session.flush()
+    reused = apply_credit(t) if t else D0
+    audit("charge deleted", f"{what}; {freed} of receipts released, {reused} set against other charges")
+    return freed, reused
+
+
+def reverse_payment(p):
+    """Undo money recorded in error. Everything it paid off becomes unpaid again."""
+    t = p.tenancy
+    spent = sum((money(a.amount) for a in p.allocations), D0)
+    what = f"{money(p.amount)} received {p.date}, ref {p.reference or '-'}, {t.unit.name if t else 'no tenancy'}"
+    for line in BankLine.query.filter_by(payment_id=p.id):
+        line.payment_id, line.status = None, "unmatched"
+    db.session.delete(p)
+    db.session.flush()
+    audit("payment reversed", f"{what}; {spent} had been set against charges and is unpaid again")
+    return spent
 
 
 def next_charge_number():

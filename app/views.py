@@ -240,7 +240,7 @@ def tenancy(tid):
     t = db.get_or_404(Tenancy, tid)
     on = sv.today()
     p = sv.positions(on).get(t.id)
-    return render_template("tenancy.html", t=t, entries=list(reversed(sv.statement(t))), p=p, chip=_status_chip(p, on), accounts=BankAccount.query.order_by(BankAccount.name).all(), on=on,
+    return render_template("tenancy.html", t=t, entries=list(reversed(sv.statement(t))), payment_by_id={x.id: x for x in Payment.query.filter_by(tenancy_id=t.id)}, p=p, chip=_status_chip(p, on), accounts=BankAccount.query.order_by(BankAccount.name).all(), on=on,
                            printable=request.args.get("print") == "1")
 
 
@@ -427,6 +427,43 @@ def charge_on_account():
         used = amount - left
         flash(f"£{amount:,.2f} recorded for {t.unit.name}." + (f" £{used:,.2f} went against unpaid charges." if used > 0 else "") + (f" £{left:,.2f} is held on account and will be used when the next charge is raised." if left > 0 else ""), "ok")
     return redirect(url_for("main.charges", show=request.form.get("show") or "unpaid"))
+
+
+def _back(default="main.charges"):
+    """Return to the page the button was pressed on, only ever inside this site."""
+    nxt = request.form.get("next", "")
+    return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for(default))
+
+
+@bp.post("/charges/<int:cid>/delete")
+def charge_delete(cid):
+    """Remove a charge raised in error. Needs the tick box; receipts against it are released, not lost."""
+    c = db.get_or_404(Charge, cid)
+    if not request.form.get("confirm"):
+        flash("Tick the box to confirm before deleting a charge.", "bad")
+    else:
+        number, freed, reused = c.number or "The charge", *sv.remove_charge(c)
+        db.session.commit()
+        msg = f"{number} deleted."
+        if freed > 0:
+            msg += f" £{freed:,.2f} that had been received against it is back as money on account"
+            msg += f" and £{reused:,.2f} of it was set against other unpaid charges." if reused > 0 else "."
+        flash(msg, "ok")
+    return _back()
+
+
+@bp.post("/payments/<int:pid>/reverse")
+def payment_reverse(pid):
+    """Reverse money recorded in error, including money held on account. The charges it had paid become unpaid again."""
+    p = db.get_or_404(Payment, pid)
+    if not request.form.get("confirm"):
+        flash("Tick the box to confirm before reversing a payment.", "bad")
+    else:
+        amount, unit = sv.money(p.amount), p.tenancy.unit.name if p.tenancy else "no tenancy"
+        spent = sv.reverse_payment(p)
+        db.session.commit()
+        flash(f"Payment of £{amount:,.2f} for {unit} reversed." + (f" £{spent:,.2f} of charges it had paid are unpaid again." if spent > 0 else " It was held on account, so no charge is affected."), "ok")
+    return _back("main.payments")
 
 
 @bp.get("/payments")

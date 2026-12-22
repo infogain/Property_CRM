@@ -1,0 +1,3 @@
+<details class="flat"><summary>Reverse</summary><form method="post" action="{{ url_for('main.payment_reverse', pid=p.id) }}" class="form tight">{{ csrf() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+  <p class="small mut">Use only if this was entered by mistake. Anything it paid off becomes unpaid again.</p>
+  <label class="small"><input type="checkbox" name="confirm" value="1"> Yes, reverse this payment</label><button class="danger">Reverse payment</button></form></details>

@@ -1,0 +1,3 @@
+<details class="flat"><summary>Delete</summary><form method="post" action="{{ url_for('main.charge_delete', cid=c.id) }}" class="form tight">{{ csrf() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+  <p class="small mut">Use only if this charge was raised by mistake. Money received against it is kept as money on account.</p>
+  <label class="small"><input type="checkbox" name="confirm" value="1"> Yes, delete this charge</label><button class="danger">Delete charge</button></form></details>
